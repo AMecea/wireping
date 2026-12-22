@@ -61,7 +61,7 @@ With Go installed, build the archives from this repository:
 ./scripts/build.sh                        # runs all checks, then builds dist/*.tar.gz
 ```
 
-Copy the archive to each machine (`arm64` for t4g, `amd64` for t3), unpack it, and as root:
+Copy the Linux archive to each machine (`arm64` for t4g, `amd64` for t3), unpack it, and as root:
 
 ```sh
 ./install.sh                                               # on every machine
@@ -99,6 +99,36 @@ bin/wireping run                           # run everything, restart it after a 
 As a service on a server: `install.sh`, `wireping init -name master` without `-public`, then
 `wireping apply -config wireping.yaml`. WireGuard is not started. Later,
 `wireping mode cluster -public HOST` turns the node into the first of a cluster and keeps its data.
+
+## Supported platforms
+
+`scripts/build.sh` makes one archive per platform, `dist/wireping-VERSION-SYSTEM-PROCESSOR.tar.gz`, and
+`dist/checksums.txt` for all of them.
+
+| System | Processor | Meant for |
+|---|---|---|
+| Linux | `amd64`, `arm64` | servers; `install.sh` needs systemd |
+| macOS 12 or later | `amd64` (Intel), `arm64` (Apple) | development and trying it out |
+| FreeBSD | `amd64` | development; it compiles, but has not been tested |
+
+- **Only Linux restricts the WireGuard process**, as described below. On macOS and FreeBSD it runs without
+  that sandbox, so do not open it to the internet there. A single node does not use it.
+- **macOS and FreeBSD have no service files.** You start `wireping run` yourself.
+- **32-bit Linux is not supported**, because the sandbox exists only for the two processors above, and
+  the WireGuard process does not start without it.
+- **Windows is not supported.** The program does not compile there.
+
+**On macOS**, the program is not notarized by Apple. A copy you built yourself just runs, but macOS blocks
+one that a browser downloaded. If you trust where it came from, compare the archive with `checksums.txt`,
+unpack it and remove the mark that the browser left:
+
+```sh
+shasum -a 256 -c --ignore-missing checksums.txt
+xattr -d com.apple.quarantine wireping     # "No such xattr" means that there was no mark
+```
+
+Each archive has the licenses of the code in it from others, in `THIRD_PARTY_LICENSES.txt`. That file also
+says where to get the source code of the parts under the Mozilla Public License.
 
 ## Configuration
 
@@ -167,5 +197,5 @@ protection, and the tests below try to break them.
 ./test/lab/network.sh direct              # needs Docker: two nodes behind routers, the master dies
 ./test/lab/network.sh relay               # the same with routers that prevent direct connections
 ./test/lab/sandbox.sh                     # attacks from inside the restricted process, under systemd
-./test/lab/install.sh dist/FILE.tar.gz    # the steps above on two machines with systemd
+./test/lab/install.sh dist/FILE.tar.gz    # the steps above on two machines, with a Linux archive
 ```
