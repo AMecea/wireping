@@ -1,0 +1,35 @@
+name: Release
+
+# Tags such as v1.2.3 become a GitHub release with the archives for all
+# platforms. v1.2.3-rc.1 becomes a pre-release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  archives:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # a release is not built from what other runs left behind
+      - run: ./scripts/build.sh # runs scripts/check.sh first
+      - name: Install the archive on two machines with systemd
+        run: ./test/lab/install.sh dist/wireping-*-linux-amd64.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          options=(--verify-tag --generate-notes --title "WirePing $TAG")
+          [[ $TAG != *-* ]] || options+=(--prerelease)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${options[@]}" dist/*

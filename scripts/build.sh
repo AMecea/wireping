@@ -17,7 +17,7 @@ build() { # GOOS GOARCH
 	# Go's own stamp is off: it is wrong in git worktrees and counts untracked files as changes.
 	CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version" -o "$dir/wireping" ./cmd/wireping
 	./scripts/licenses.sh "$1" "$2" > "$dir/THIRD_PARTY_LICENSES.txt"
-	cp README.md wireping.example.yaml "$dir/"
+	cp README.md LICENSE wireping.example.yaml "$dir/"
 	if [ "$1" = linux ]; then
 		cp deploy/* "$dir/"
 		(cd "$dir" && shasum -a 256 wireping ./*.service ./*.path > SHA256SUMS)

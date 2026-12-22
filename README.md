@@ -1,5 +1,8 @@
 # WirePing
 
+[![CI](https://github.com/AMecea/wireping/actions/workflows/ci.yml/badge.svg)](https://github.com/AMecea/wireping/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Uptime and certificate monitoring, on one machine or on several that watch together. The nodes vote
 before anyone is alerted, so one node's bad connection does not wake you up, and the others carry on when
 a node stops.
@@ -55,7 +58,8 @@ that has been gone for 10 minutes.
 You need three Linux machines with systemd. Only the first, the master, must be reachable from the
 internet: open **TCP 443** and **UDP 51820** on it. The others need no open port at all.
 
-With Go installed, build the archives from this repository:
+Released versions are on the [releases page](https://github.com/AMecea/wireping/releases). To build the
+archives yourself, with Go installed:
 
 ```sh
 ./scripts/build.sh                        # runs all checks, then builds dist/*.tar.gz
@@ -99,6 +103,41 @@ bin/wireping run                           # run everything, restart it after a 
 As a service on a server: `install.sh`, `wireping init -name master` without `-public`, then
 `wireping apply -config wireping.yaml`. WireGuard is not started. Later,
 `wireping mode cluster -public HOST` turns the node into the first of a cluster and keeps its data.
+
+## Run in containers
+
+The image is `ghcr.io/amecea/wireping`, for Linux on `amd64` and `arm64`. Every released version is there.
+To build it yourself: `docker build -t ghcr.io/amecea/wireping .`
+
+**A single node**, with the variables that your configuration uses. The user with id 10001 must be able to
+read the file:
+
+```sh
+docker run -d --name wireping --restart unless-stopped --read-only --tmpfs /tmp --cap-drop ALL \
+  -e API_TOKEN -e SLACK_WEBHOOK_URL -e PAGERDUTY_ROUTING_KEY \
+  -v wireping:/var/lib/wireping -v "$PWD/wireping.yaml:/wireping.yaml:ro" \
+  ghcr.io/amecea/wireping run -config /wireping.yaml
+
+docker exec wireping wireping status
+```
+
+**A cluster**, with [compose.yaml](compose.yaml) on every machine and the same open ports as above:
+
+```sh
+docker compose run --rm node init -name master -public status.example.com   # on the master
+docker compose up -d
+docker compose exec node wireping token
+
+docker compose run --rm node join https://status.example.com join-... -name two   # on the new node
+docker compose up -d
+
+docker compose run --rm -e SLACK_WEBHOOK_URL -v ./wireping.yaml:/wireping.yaml:ro \
+  node apply -config /wireping.yaml                                          # on any node
+```
+
+WireGuard has a container of its own there, without privileges and without access to the node's data.
+The systemd services protect the machine better: the containers have no kernel rule against reaching
+local and cloud metadata addresses, and do not forbid memory that is both writable and executable.
 
 ## Supported platforms
 
@@ -199,3 +238,8 @@ protection, and the tests below try to break them.
 ./test/lab/sandbox.sh                     # attacks from inside the restricted process, under systemd
 ./test/lab/install.sh dist/FILE.tar.gz    # the steps above on two machines, with a Linux archive
 ```
+
+## License
+
+[MIT](LICENSE). The licenses of the code from others are in `THIRD_PARTY_LICENSES.txt`, in every archive and
+in the image.

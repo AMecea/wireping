@@ -1,0 +1,52 @@
+# One node of a cluster, on a Linux host. The private network parses packets
+# from the internet, so it runs in a container of its own that cannot see the
+# node's data. README.md has the commands and the limits.
+name: wireping
+
+x-locked: &locked
+  image: ghcr.io/amecea/wireping
+  build: .
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  net:
+    <<: *locked
+    user: wireping-net
+    command: [net, -data, /var/lib/wireping-net]
+    ports: ["51820:51820/udp"]
+    networks: [net]
+    volumes:
+      - key:/var/lib/wireping-net
+      - socket:/run/wireping-net
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 64
+    cpus: 0.5
+
+  node:
+    <<: *locked
+    command: [run]
+    depends_on: [net]
+    ports: ["443:443"] # new nodes join here; only used with -public
+    networks: [node]
+    volumes:
+      - data:/var/lib/wireping
+      - socket:/run/wireping-net:ro
+    tmpfs: [/tmp]
+    stop_grace_period: 30s
+    mem_limit: 200m
+    memswap_limit: 200m
+    pids_limit: 128
+
+# Two networks, so that the containers can only talk over the socket.
+networks:
+  net:
+  node:
+
+volumes:
+  data:
+  key:
+  socket:

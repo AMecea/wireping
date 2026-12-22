@@ -1,0 +1,8 @@
+# Only what the image is built from, so that no secrets or data get in.
+*
+!LICENSE
+!go.mod
+!go.sum
+!cmd
+!internal
+!scripts/licenses.sh
