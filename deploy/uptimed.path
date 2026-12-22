@@ -1,0 +1,9 @@
+# Starts the node as soon as "uptimed init" or "uptimed join" has set it up.
+[Unit]
+Description=Start uptimed once this machine is a node
+
+[Path]
+PathExists=/var/lib/uptimed/identity.json
+
+[Install]
+WantedBy=multi-user.target

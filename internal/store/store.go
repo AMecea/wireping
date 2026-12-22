@@ -1,4 +1,4 @@
-// Package store keeps check results, incidents and outgoing notifications in SQLite.
+// Package store keeps the results of this node's checks in SQLite.
 package store
 
 import (
@@ -17,9 +17,6 @@ import (
 const (
 	keepResults   = 7 * 24 * time.Hour
 	keepSummaries = 365 * 24 * time.Hour
-
-	// A claimed notification that was not finished in this time is sent again.
-	ClaimTime = 30 * time.Second
 )
 
 const schema = `
@@ -35,41 +32,11 @@ CREATE TABLE IF NOT EXISTS hourly (
 	check_pk INTEGER, hour INTEGER, runs INTEGER, good INTEGER, times BLOB,
 	PRIMARY KEY (check_pk, hour)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS incidents (
-	id TEXT PRIMARY KEY, org TEXT NOT NULL, check_id TEXT NOT NULL, kind TEXT NOT NULL,
-	opened INTEGER NOT NULL, resolved INTEGER, reason TEXT NOT NULL, fingerprint TEXT NOT NULL, level INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident ON incidents (org, check_id, kind) WHERE resolved IS NULL;
-CREATE TABLE IF NOT EXISTS notifications (
-	id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, org TEXT NOT NULL, incident_id TEXT NOT NULL, destination TEXT NOT NULL,
-	payload BLOB NOT NULL, state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-	created INTEGER NOT NULL, due INTEGER NOT NULL, claimed_until INTEGER NOT NULL DEFAULT 0, finished INTEGER, error TEXT
-);
-CREATE INDEX IF NOT EXISTS pending_notifications ON notifications (due) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS incident_notifications ON notifications (incident_id, destination);
 `
 
 type Store struct {
 	db  *sql.DB
 	pks map[[2]string]int64
-}
-
-type Incident struct {
-	ID, Org, CheckID, Kind string
-	Opened                 time.Time
-	Reason                 string
-	Fingerprint            string // certificate expiry only
-	Level                  int    // certificate expiry only: the warning day reached
-}
-
-// Notification is one message to one destination. The same Key is never stored twice.
-type Notification struct {
-	ID                   int64
-	Key, IncidentID, Org string
-	Destination          string
-	Payload              []byte
-	Attempts             int
-	Created              time.Time
 }
 
 func Open(dir string) (*Store, error) {
@@ -145,16 +112,12 @@ func (s *Store) AddResult(pk int64, r probe.Result) error {
 // Prune removes data past its retention time.
 func (s *Store) Prune(now time.Time) error {
 	return s.tx(func(tx *sql.Tx) error {
-		old := now.Add(-keepSummaries).Unix()
 		for _, q := range []struct {
 			sql string
 			arg int64
 		}{
 			{`DELETE FROM results WHERE at < ?`, now.Add(-keepResults).UnixMilli()},
-			{`DELETE FROM hourly WHERE hour < ?`, old},
-			{`DELETE FROM notifications WHERE state != 'pending' AND created < ?
-				AND incident_id NOT IN (SELECT id FROM incidents WHERE resolved IS NULL)`, old},
-			{`DELETE FROM incidents WHERE resolved < ?`, old},
+			{`DELETE FROM hourly WHERE hour < ?`, now.Add(-keepSummaries).Unix()},
 		} {
 			if _, err := tx.Exec(q.sql, q.arg); err != nil {
 				return err
@@ -162,120 +125,6 @@ func (s *Store) Prune(now time.Time) error {
 		}
 		return nil
 	})
-}
-
-// OpenIncidents returns the incidents that have not been resolved.
-func (s *Store) OpenIncidents() ([]*Incident, error) {
-	rows, err := s.db.Query(`SELECT id, org, check_id, kind, opened, reason, fingerprint, level FROM incidents WHERE resolved IS NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*Incident
-	for rows.Next() {
-		var i Incident
-		var opened int64
-		if err := rows.Scan(&i.ID, &i.Org, &i.CheckID, &i.Kind, &opened, &i.Reason, &i.Fingerprint, &i.Level); err != nil {
-			return nil, err
-		}
-		i.Opened = time.Unix(opened, 0)
-		out = append(out, &i)
-	}
-	return out, rows.Err()
-}
-
-// SaveIncident stores a new or changed incident together with its
-// notifications: either all of it is saved, or none.
-func (s *Store) SaveIncident(i *Incident, notes []Notification) error {
-	return s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO incidents (id, org, check_id, kind, opened, reason, fingerprint, level) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (id) DO UPDATE SET reason = excluded.reason, level = excluded.level`,
-			i.ID, i.Org, i.CheckID, i.Kind, i.Opened.Unix(), i.Reason, i.Fingerprint, i.Level); err != nil {
-			return err
-		}
-		return queue(tx, i, notes)
-	})
-}
-
-// ResolveIncident closes an incident and tells every destination that heard about it.
-func (s *Store) ResolveIncident(i *Incident, at time.Time, payload []byte) error {
-	return s.tx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE incidents SET resolved = ? WHERE id = ?`, at.Unix(), i.ID); err != nil {
-			return err
-		}
-		rows, err := tx.Query(`SELECT DISTINCT destination FROM notifications WHERE incident_id = ? AND state != 'failed'`, i.ID)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		var notes []Notification
-		for rows.Next() {
-			n := Notification{Payload: payload, Created: at}
-			if err := rows.Scan(&n.Destination); err != nil {
-				return err
-			}
-			n.Key = i.ID + "/resolved/" + n.Destination
-			notes = append(notes, n)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return queue(tx, i, notes)
-	})
-}
-
-func queue(tx *sql.Tx, i *Incident, notes []Notification) error {
-	for _, n := range notes {
-		if _, err := tx.Exec(`INSERT INTO notifications (key, org, incident_id, destination, payload, created, due) VALUES (?, ?, ?, ?, ?, ?, 0)
-			ON CONFLICT (key) DO NOTHING`,
-			n.Key, i.Org, i.ID, n.Destination, n.Payload, n.Created.Unix()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Claim takes notifications that are due. The claim is saved before anything is
-// sent, so a crash leads to a late repeat rather than a lost alert. Messages of
-// one incident to one destination keep their order.
-func (s *Store) Claim(now time.Time, limit int) ([]Notification, error) {
-	rows, err := s.db.Query(`UPDATE notifications SET claimed_until = ?1, attempts = attempts + 1 WHERE id IN (
-			SELECT id FROM notifications n WHERE state = 'pending' AND due <= ?2 AND claimed_until <= ?2
-			AND NOT EXISTS (SELECT 1 FROM notifications e WHERE e.incident_id = n.incident_id
-				AND e.destination = n.destination AND e.state = 'pending' AND e.id < n.id)
-			ORDER BY id LIMIT ?3)
-		RETURNING id, key, org, incident_id, destination, payload, attempts, created`,
-		now.Add(ClaimTime).Unix(), now.Unix(), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Notification
-	for rows.Next() {
-		var n Notification
-		var created int64
-		if err := rows.Scan(&n.ID, &n.Key, &n.Org, &n.IncidentID, &n.Destination, &n.Payload, &n.Attempts, &created); err != nil {
-			return nil, err
-		}
-		n.Created = time.Unix(created, 0)
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) MarkSent(id int64, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE notifications SET state = 'sent', finished = ?, error = NULL WHERE id = ?`, at.Unix(), id)
-	return err
-}
-
-func (s *Store) MarkFailed(id int64, at time.Time, reason string) error {
-	_, err := s.db.Exec(`UPDATE notifications SET state = 'failed', finished = ?, error = ? WHERE id = ?`, at.Unix(), reason, id)
-	return err
-}
-
-func (s *Store) RetryAt(id int64, due time.Time, reason string) error {
-	_, err := s.db.Exec(`UPDATE notifications SET due = ?, claimed_until = 0, error = ? WHERE id = ?`, due.Unix(), reason, id)
-	return err
 }
 
 // Summary describes a check over a period.

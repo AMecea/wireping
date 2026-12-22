@@ -48,7 +48,12 @@ organizations:
 
 func TestExampleFromPlan(t *testing.T) {
 	t.Setenv("TEST_API_TOKEN", "s3cret")
-	c, err := Parse([]byte(example))
+	resolved, err := resolve([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_API_TOKEN", "different on other nodes")
+	c, err := Parse(resolved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +71,7 @@ func TestExampleFromPlan(t *testing.T) {
 	if api.Expect.Status[2] != (StatusRange{300, 399}) {
 		t.Errorf("3xx parsed as %v", api.Expect.Status[2])
 	}
-	if mail.Interval != 30*time.Second || *mail.Retries != 3 {
+	if mail.Interval != 30*time.Second || mail.Timeout != 10*time.Second {
 		t.Errorf("defaults not applied: %+v", mail)
 	}
 	if !o.PausedCheck(mail) || o.PausedCheck(api) {
@@ -89,7 +94,7 @@ func TestExampleFile(t *testing.T) {
 	t.Setenv("API_TOKEN", "t")
 	t.Setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/x")
 	t.Setenv("PAGERDUTY_ROUTING_KEY", "k")
-	if _, err := Load("../../uptimed.example.yaml"); err != nil {
+	if _, _, err := Load("../../uptimed.example.yaml"); err != nil {
 		t.Error(err)
 	}
 }
@@ -131,5 +136,53 @@ organizations:
 `))
 	if err == nil || !strings.Contains(err.Error(), "unknown secret") {
 		t.Errorf("organization b read a secret of a: %v", err)
+	}
+}
+
+func TestReferences(t *testing.T) {
+	t.Setenv("TEST_VALUE", "a: \"b\"\nc # d")
+	b, err := resolve([]byte("organizations: [{id: a, secrets: {x: '${env:TEST_VALUE}'}, checks: [{name: '${env:TEST_VALUE}', url: http://x.com}]}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := c.Organizations[0]; o.Secrets["x"] != "a: \"b\"\nc # d" || o.Checks[0].Name != "${env:TEST_VALUE}" {
+		t.Errorf("secret %q, check name %q", o.Secrets["x"], o.Checks[0].Name)
+	}
+	if _, err := resolve([]byte("platform: {destinations: [{url: '${env:TEST_UNSET}'}]}")); err == nil || !strings.Contains(err.Error(), "line 1: environment variable TEST_UNSET") {
+		t.Errorf("missing variable: %v", err)
+	}
+}
+
+func TestRevisionFollowsTheDefinition(t *testing.T) {
+	rev := func(secret, rest string) string {
+		c, err := Parse([]byte("organizations: [{id: a, secrets: {s: " + secret + "}, checks: [{name: x, url: http://x.com, request: {bearer_token: '${secret:s}'}" + rest + "}]}]"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Organizations[0].Checks[0].Rev
+	}
+	base := rev("one", "")
+	if base == "" || rev("one", "") != base {
+		t.Error("the same definition must have the same revision")
+	}
+	if rev("two", "") == base || rev("one", ", expect: {body_matches: a+}") == base || rev("one", ", expect: {body_matches: a+}") == rev("one", ", expect: {body_matches: b+}") {
+		t.Error("a change was not noticed")
+	}
+}
+
+func TestPlatformAlerts(t *testing.T) {
+	c, err := Parse([]byte("platform: {destinations: [{name: infra, type: slack, url: 'https://hooks.slack.com/x'}]}\norganizations: [{id: a}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Org(PlatformOrg).AlertsFor(&Check{}); len(d) != 1 || d[0].Name != "infra" {
+		t.Errorf("%v", d)
+	}
+	if _, err := Parse([]byte("organizations: [{id: _platform}]")); err == nil {
+		t.Error("an organization took the reserved name")
 	}
 }

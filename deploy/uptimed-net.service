@@ -1,0 +1,69 @@
+# The private network. This process parses packets from the internet, so it gets
+# nothing it could use against the host if it were hacked.
+[Unit]
+Description=Uptimed private network
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=uptimed-net
+Group=uptimed-net
+ExecStart=/usr/local/bin/uptimed net -data /var/lib/uptimed-net -socket /run/uptimed-net/net.sock -port 51820
+Restart=always
+RestartSec=2
+StateDirectory=uptimed-net
+StateDirectoryMode=0700
+RuntimeDirectory=uptimed-net
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# No privileges, and no way to get any.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+PrivateUsers=yes
+
+# Files: only its own key. Programs: only itself.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+InaccessiblePaths=-/var/lib/uptimed -/etc/uptimed
+NoExecPaths=/
+ExecPaths=/usr/local/bin/uptimed
+MemoryDenyWriteExecute=yes
+
+# Network: packets to the host itself or the cloud's metadata service are
+# dropped. Once running, the program also gives up opening sockets and running
+# programs (internal/mesh/restrict_linux.go).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=localhost link-local multicast fd00:ec2::/32
+
+# Kernel.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources connect io_uring_setup io_uring_enter io_uring_register
+# for the restrictions the program adds itself
+SystemCallFilter=seccomp
+SystemCallErrorNumber=EPERM
+
+# A flood of packets must not starve the host.
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

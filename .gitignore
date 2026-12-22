@@ -2,3 +2,4 @@
 /data/
 /uptimed.yaml
 .env
+/dist/

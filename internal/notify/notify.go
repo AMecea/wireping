@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"uptimed/internal/config"
-	"uptimed/internal/store"
+	"uptimed/internal/state"
 )
 
 // Message is what a notification says, independent of where it goes.
@@ -44,16 +44,26 @@ var pagerDutyURL = map[string]string{
 	"eu": "https://events.eu.pagerduty.com/v2/enqueue",
 }
 
+// Queue is where messages come from. Claim and the outcome are saved by a
+// majority of the nodes, so that another node can take over at any point.
+type Queue interface {
+	Claim(limit int) ([]state.Note, error)
+	Finish(id int64, delivered bool) error
+	Retry(id int64, at time.Time) error
+	Org(id string) *config.Org
+}
+
 type Sender struct {
-	cfg    *config.Config
-	store  *store.Store
+	queue  Queue
+	claim  time.Duration
 	client *http.Client
 	wake   chan struct{}
 }
 
-func New(cfg *config.Config, s *store.Store) *Sender {
-	return &Sender{cfg: cfg, store: s, wake: make(chan struct{}, 1), client: &http.Client{
-		Timeout: store.ClaimTime / 3, // must end well before the claim does
+// New makes a sender for messages that are claimed for the given time.
+func New(q Queue, claim time.Duration) *Sender {
+	return &Sender{queue: q, claim: claim, wake: make(chan struct{}, 1), client: &http.Client{
+		Timeout: claim / 3, // must end well before the claim does
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -76,14 +86,14 @@ func (s *Sender) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, parallel)
-	tick := time.NewTicker(5 * time.Second)
+	tick := time.NewTicker(s.claim / 6)
 	defer tick.Stop()
 	for {
 		free := parallel - len(slots)
-		var due []store.Notification
+		var due []state.Note
 		if free > 0 {
 			var err error
-			if due, err = s.store.Claim(time.Now(), free); err != nil {
+			if due, err = s.queue.Claim(free); err != nil {
 				slog.Error("cannot read notifications", "error", err)
 			}
 		}
@@ -104,10 +114,13 @@ func (s *Sender) Run(ctx context.Context) {
 	}
 }
 
-func (s *Sender) deliver(n store.Notification) {
-	log := slog.With("org", n.Org, "destination", n.Destination, "incident", n.IncidentID)
+func (s *Sender) deliver(n state.Note) {
+	log := slog.With("org", n.Org, "destination", n.Destination, "incident", n.Incident)
+	if time.Until(n.Claimed) < s.claim/2 {
+		return // held up for so long that another node may be sending it by now
+	}
 	var dest *config.Destination
-	if o := s.cfg.Org(n.Org); o != nil {
+	if o := s.queue.Org(n.Org); o != nil {
 		dest = o.Destination(n.Destination)
 	}
 	var err error
@@ -123,17 +136,17 @@ func (s *Sender) deliver(n store.Notification) {
 	switch {
 	case err == nil:
 		log.Info("notification sent")
-		err = s.store.MarkSent(n.ID, now)
+		err = s.queue.Finish(n.ID, true)
 	case errors.As(err, &perm) || now.Sub(n.Created) > giveUp:
 		log.Error("notification failed", "error", err)
-		err = s.store.MarkFailed(n.ID, now, err.Error())
+		err = s.queue.Finish(n.ID, false)
 	default:
 		wait := min(5*time.Second<<min(n.Attempts-1, 6), 5*time.Minute)
 		if errors.As(err, &after) {
 			wait = max(wait, after.wait)
 		}
 		log.Warn("notification delayed", "error", err, "retry_in", wait)
-		err = s.store.RetryAt(n.ID, now.Add(wait), err.Error())
+		err = s.queue.Retry(n.ID, now.Add(wait))
 	}
 	if err != nil {
 		log.Error("cannot save notification state", "error", err)

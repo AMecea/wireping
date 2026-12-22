@@ -3,8 +3,11 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,7 +28,15 @@ type Config struct {
 	Node          string `yaml:"node"`
 	DataDir       string `yaml:"data_dir"`
 	Organizations []*Org `yaml:"organizations"`
+	Platform      struct {
+		Destinations []*Destination `yaml:"destinations"`
+	} `yaml:"platform"`
+
+	platform *Org
 }
+
+// PlatformOrg is the pseudo organization for alerts about the nodes themselves.
+const PlatformOrg = "_platform"
 
 // Org is a tenant. It owns its checks, secrets and alert destinations.
 type Org struct {
@@ -79,6 +90,8 @@ type Check struct {
 	Request     Request       `yaml:"request"`
 	Expect      Expect        `yaml:"expect"`
 	Certificate Certificate   `yaml:"certificate"`
+
+	Rev string `yaml:"-"` // changes whenever the definition does
 }
 
 type Request struct {
@@ -159,15 +172,70 @@ func (c *Check) Target() string {
 	return c.Address
 }
 
-// Load reads, fills in defaults, resolves secrets and validates.
-func Load(path string) (*Config, error) {
+// Load reads a file and fills in its ${env:...} and ${file:...} references, so
+// that the result can be sent to other nodes.
+func Load(path string) (*Config, []byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return Parse(b)
+	if b, err = resolve(b); err != nil {
+		return nil, nil, err
+	}
+	c, err := Parse(b)
+	return c, b, err
 }
 
+// resolve fills in references, which only the settings the platform admin
+// writes may have: secrets and destinations.
+func resolve(b []byte) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil || doc.Kind == 0 {
+		return b, err
+	}
+	var errs []error
+	var fill func(*yaml.Node)
+	fill = func(n *yaml.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind == yaml.ScalarNode && reference.MatchString(n.Value) {
+			v, err := expand(n.Value, external)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("line %d: %w", n.Line, err))
+			}
+			n.SetString(v)
+		}
+		for _, c := range n.Content {
+			fill(c)
+		}
+	}
+	top := doc.Content[0]
+	fill(field(field(top, "platform"), "destinations"))
+	if orgs := field(top, "organizations"); orgs != nil {
+		for _, o := range orgs.Content {
+			fill(field(o, "secrets"))
+			fill(field(o, "destinations"))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(&doc)
+}
+
+func field(n *yaml.Node, name string) *yaml.Node {
+	if n != nil && n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == name {
+				return n.Content[i+1]
+			}
+		}
+	}
+	return nil
+}
+
+// Parse fills in defaults and validates. It gives the same result on every node.
 func Parse(b []byte) (*Config, error) {
 	var c Config
 	d := yaml.NewDecoder(bytes.NewReader(b))
@@ -199,6 +267,15 @@ func Parse(b []byte) (*Config, error) {
 			errs = append(errs, fmt.Errorf("organization %s: %w", o.ID, err))
 		}
 	}
+	c.platform = &Org{ID: PlatformOrg, Name: "Platform", Destinations: c.Platform.Destinations}
+	for _, err := range c.platform.prepare() {
+		errs = append(errs, fmt.Errorf("platform: %w", err))
+	}
+	for _, d := range c.platform.Destinations {
+		if d != nil {
+			c.platform.Alerts = append(c.platform.Alerts, d.Name)
+		}
+	}
 	return &c, errors.Join(errs...)
 }
 
@@ -219,13 +296,6 @@ func (o *Org) prepare() (errs []error) {
 	}
 	if o.Limits.MinInterval == 0 {
 		o.Limits.MinInterval = 10 * time.Second
-	}
-	for name, v := range o.Secrets {
-		v, err := expand(v, external)
-		if err != nil {
-			add("secret %s: %w", name, err)
-		}
-		o.Secrets[name] = v
 	}
 
 	names := map[string]bool{}
@@ -270,25 +340,22 @@ func (o *Org) prepare() (errs []error) {
 			add("check %q: duplicate id %q, set a different id", c.Name, c.ID)
 		}
 		ids[c.ID] = true
+		def, _ := json.Marshal([]any{c, o.AllowPrivate}) // plain data cannot fail
+		sum := sha256.Sum256(def)
+		c.Rev = hex.EncodeToString(sum[:8])
 		known(fmt.Sprintf("check %q alerts", c.Name), c.Alerts)
 	}
 	return errs
 }
 
-func (d *Destination) prepare() (err error) {
+func (d *Destination) prepare() error {
 	switch d.Type {
 	case DestSlack:
-		if d.URL, err = expand(d.URL, external); err != nil {
-			return err
-		}
 		// Fixed host: a destination must not be a way to reach other addresses.
 		if u, err := url.Parse(d.URL); err != nil || u.Scheme != "https" || u.Host != "hooks.slack.com" {
 			return errors.New("url must start with https://hooks.slack.com/")
 		}
 	case DestPagerDuty:
-		if d.RoutingKey, err = expand(d.RoutingKey, external); err != nil {
-			return err
-		}
 		if d.RoutingKey == "" {
 			return errors.New("routing_key is required")
 		}
@@ -326,10 +393,7 @@ func (c *Check) prepare(o *Org) (errs []error) {
 	if c.Timeout < 0 || c.Timeout > time.Minute {
 		add("timeout must be at most 1m")
 	}
-	if c.Retries == nil {
-		c.Retries = new(3) // one node has nobody to confirm a failure, so it asks again
-	}
-	if *c.Retries < 0 || *c.Retries > 10 {
+	if c.Retries != nil && (*c.Retries < 0 || *c.Retries > 10) {
 		add("retries must be between 0 and 10")
 	}
 	if c.RetryDelay == 0 {
@@ -497,6 +561,9 @@ func (o *Org) Destination(name string) *Destination {
 }
 
 func (c *Config) Org(id string) *Org {
+	if id == PlatformOrg {
+		return c.platform
+	}
 	for _, o := range c.Organizations {
 		if o.ID == id {
 			return o

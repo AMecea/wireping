@@ -1,8 +1,12 @@
 # Copy to uptimed.yaml, which git ignores.
 # ${env:NAME} and ${file:/path} work in secrets and destinations.
 # ${secret:name} works in check headers, body, login and certificates.
-node: master
+node: master                         # these two are only for a single node
 data_dir: data
+
+platform:                            # news about the nodes themselves, only for you
+  destinations:
+    - { name: nodes, type: slack, url: "${env:SLACK_WEBHOOK_URL}" }
 
 organizations:
   - id: acme
@@ -26,7 +30,7 @@ organizations:
         tags: [prod, team:payments]
         interval: 30s
         timeout: 10s
-        retries: 3                   # failures to confirm before alerting
+        retries: 3                   # failures to confirm before alerting; default 1 in a cluster, 3 alone
         retry_delay: 5s
         request:
           method: POST

@@ -1,15 +1,12 @@
 package monitor
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +14,7 @@ import (
 	"uptimed/internal/config"
 	"uptimed/internal/notify"
 	"uptimed/internal/probe"
+	"uptimed/internal/state"
 	"uptimed/internal/store"
 )
 
@@ -38,148 +36,70 @@ organizations:
 	return cfg
 }
 
-// inbox stands in for Slack and PagerDuty.
-type inbox struct {
-	mu   sync.Mutex
-	got  []string
-	seen map[string]string // PagerDuty dedup_key by action
-}
-
-func (b *inbox) RoundTrip(r *http.Request) (*http.Response, error) {
-	raw, _ := io.ReadAll(r.Body)
-	var m struct {
-		Text   string
-		Action string `json:"event_action"`
-		Dedup  string `json:"dedup_key"`
-	}
-	json.Unmarshal(raw, &m)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if r.URL.Host == "hooks.slack.com" {
-		b.got = append(b.got, "slack "+m.Text)
-	} else {
-		b.got = append(b.got, "pagerduty "+m.Action)
-		b.seen[m.Action] = m.Dedup
-	}
-	return &http.Response{StatusCode: 202, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
-}
-
-func (b *inbox) list() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := slices.Clone(b.got)
-	slices.Sort(out)
-	return out
-}
-
-func (b *inbox) wait(t *testing.T, want ...string) {
-	t.Helper()
-	slices.Sort(want)
-	for range 300 {
-		if len(b.list()) >= len(want) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond) // time for any repeat to show up
-	if got := b.list(); !slices.Equal(got, want) {
-		t.Fatalf("alerts:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
-	}
-}
-
-func start(t *testing.T, cfg *config.Config, dir string, box *inbox) (stop func()) {
-	t.Helper()
-	st, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender := notify.New(cfg, st)
-	sender.SetTransport(box)
-	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Go(func() { sender.Run(ctx) })
-	wg.Go(func() {
-		if err := New(cfg, st, sender).Run(ctx); err != nil {
-			t.Error(err)
-		}
-	})
-	return func() { cancel(); wg.Wait(); st.Close() }
-}
-
-// The acceptance test for this phase: one alert and one recovery per outage in
-// each channel, even if the program restarts during the outage.
-func TestOneAlertPerOutage(t *testing.T) {
-	var down atomic.Bool
-	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if down.Load() {
-			w.WriteHeader(500)
-		}
-	}))
-	defer site.Close()
-	cfg := load(t, "{name: Shop, url: '"+site.URL+"'}")
-	c := cfg.Organizations[0].Checks[0]
-	c.Interval, c.RetryDelay = 20*time.Millisecond, 5*time.Millisecond
-	dir, box := t.TempDir(), &inbox{seen: map[string]string{}}
-
-	stop := start(t, cfg, dir, box)
-	box.wait(t)
-	down.Store(true)
-	first := []string{"slack :red_circle: *Shop is down*", "pagerduty trigger"}
-	box.wait(t, first...)
-	stop()
-
-	stop = start(t, cfg, dir, box)
-	box.wait(t, first...) // still down after a restart: nothing new
-	down.Store(false)
-	both := append(first, "slack :large_green_circle: *Shop is up again*", "pagerduty resolve")
-	box.wait(t, both...)
-	if box.seen["trigger"] == "" || box.seen["trigger"] != box.seen["resolve"] {
-		t.Errorf("PagerDuty cannot match the recovery to the alert: %v", box.seen)
-	}
-	down.Store(true)
-	box.wait(t, append(both, first...)...) // a new outage alerts again
-	stop()
-}
-
-// harness feeds results straight to a runner and lists the alerts they queue.
+// harness feeds results straight to the runners of some nodes and lists the
+// alerts the leader queues.
 type harness struct {
 	t     *testing.T
-	store *store.Store
 	cfg   *config.Config
-	*runner
+	state *state.State
+	nodes []*runner
+	now   time.Time
+	n     uint64
 }
 
-func newHarness(t *testing.T, check string) *harness {
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+func newHarness(t *testing.T, check string, nodes int) *harness {
+	h := &harness{t: t, cfg: load(t, check), state: state.New(), nodes: make([]*runner, nodes), now: time.Now()}
+	for i := range h.nodes {
+		h.restart(i)
 	}
-	t.Cleanup(func() { st.Close() })
-	h := &harness{t: t, store: st, cfg: load(t, check)}
-	h.restart()
 	return h
 }
 
-func (h *harness) restart() {
+func (h *harness) restart(node int) {
+	s := NewScheduler(fmt.Sprint("node", node+1), nil)
+	s.alone = len(h.nodes) == 1
+	o := h.cfg.Organizations[0]
+	h.nodes[node] = newRunner(s, o, o.Checks[0])
+}
+
+func (h *harness) handle(res probe.Result) bool { return h.nodes[0].handle(res) }
+
+// judge lets the leader look at the votes. Nodes that are nil are dead.
+func (h *harness) judge() {
 	h.t.Helper()
-	runners, err := New(h.cfg, h.store, notify.New(h.cfg, h.store)).prepare()
-	if err != nil {
-		h.t.Fatal(err)
+	var reports []Report
+	for _, r := range h.nodes {
+		if r != nil {
+			rep := Report{Node: r.node}
+			for _, v := range r.votes {
+				rep.Votes = append(rep.Votes, v)
+			}
+			reports = append(reports, rep)
+		}
 	}
-	h.runner = nil
-	if len(runners) > 0 {
-		h.runner = runners[0]
+	for _, c := range Judge(h.now, "node1", h.cfg, h.state, reports) {
+		h.apply(c)
 	}
+}
+
+func (h *harness) apply(c *state.Command) state.Result {
+	h.t.Helper()
+	h.n++
+	c.At = h.now
+	res := h.state.Apply(h.n, c)
+	if res.Error != "" {
+		h.t.Fatal(res.Error)
+	}
+	return res
 }
 
 func (h *harness) expect(step string, want ...string) {
 	h.t.Helper()
+	h.judge()
+	h.judge() // looking again must not add anything
 	var got []string
 	for {
-		notes, err := h.store.Claim(time.Now().Add(time.Hour), 100)
-		if err != nil {
-			h.t.Fatal(err)
-		}
+		notes := h.apply(&state.Command{Op: state.OpClaim, Limit: 100}).Notes
 		if len(notes) == 0 {
 			break
 		}
@@ -187,7 +107,7 @@ func (h *harness) expect(step string, want ...string) {
 			var m notify.Message
 			json.Unmarshal(n.Payload, &m)
 			got = append(got, n.Destination+": "+m.Title)
-			h.store.MarkSent(n.ID, time.Now())
+			h.apply(&state.Command{Op: state.OpSent, NoteID: n.ID})
 		}
 	}
 	slices.Sort(got)
@@ -198,7 +118,7 @@ func (h *harness) expect(step string, want ...string) {
 }
 
 func TestFailuresAreConfirmed(t *testing.T) {
-	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 2}")
+	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 2}", 1)
 	bad := probe.Result{At: time.Now(), Failure: probe.Down, Error: "connection refused"}
 	good := probe.Result{At: time.Now()}
 	for range 3 { // two failures in a row, three times
@@ -219,7 +139,7 @@ func TestFailuresAreConfirmed(t *testing.T) {
 }
 
 func TestInvalidCertificateIsNotAnOutage(t *testing.T) {
-	h := newHarness(t, "{name: Shop, url: 'https://shop.example', retries: 0}")
+	h := newHarness(t, "{name: Shop, url: 'https://shop.example', retries: 0}", 1)
 	expired := &probe.CertInfo{Fingerprint: "a", NotAfter: time.Now().Add(-time.Hour)}
 	h.handle(probe.Result{At: time.Now(), Failure: probe.BadCert, Error: "certificate expired", Cert: expired})
 	h.expect("invalid", "ops: Shop has an invalid certificate", "oncall: Shop has an invalid certificate")
@@ -228,7 +148,7 @@ func TestInvalidCertificateIsNotAnOutage(t *testing.T) {
 }
 
 func TestSlowGoesToSlackOnly(t *testing.T) {
-	h := newHarness(t, "{name: Shop, url: 'http://shop.example', expect: {max_response_time: 1s}}")
+	h := newHarness(t, "{name: Shop, url: 'http://shop.example', expect: {max_response_time: 1s}}", 1)
 	slow := probe.Result{At: time.Now(), Slow: true, Timing: probe.Timing{Total: 2 * time.Second}}
 	h.handle(slow)
 	h.handle(slow)
@@ -242,10 +162,16 @@ func TestSlowGoesToSlackOnly(t *testing.T) {
 }
 
 func TestCertificateExpiryWarnings(t *testing.T) {
-	h := newHarness(t, "{name: Shop, url: 'https://shop.example'}")
-	now := time.Now()
-	see := func(fingerprint string, days int) {
-		h.handle(probe.Result{At: now, Cert: &probe.CertInfo{Fingerprint: fingerprint, NotAfter: now.Add(time.Duration(days)*day + time.Hour)}})
+	h := newHarness(t, "{name: Shop, url: 'https://shop.example'}", 1)
+	ends := map[string]time.Time{}
+	see := func(fingerprint string, days int) { // moves the clock to that many days before the end
+		left := time.Duration(days)*day + time.Hour
+		if ends[fingerprint].IsZero() {
+			ends[fingerprint] = h.now.Add(left)
+		}
+		h.now = ends[fingerprint].Add(-left)
+		h.handle(probe.Result{At: h.now, Cert: &probe.CertInfo{Fingerprint: fingerprint, NotAfter: ends[fingerprint]}})
+		h.judge()
 	}
 	title := func(days int) string { return fmt.Sprintf("Shop: certificate expires in %d days", days) }
 	see("a", 31)
@@ -253,7 +179,7 @@ func TestCertificateExpiryWarnings(t *testing.T) {
 	see("a", 29)
 	see("a", 28)
 	h.expect("30 day warning, once", "ops: "+title(29))
-	h.restart()
+	h.restart(0)
 	see("a", 27)
 	h.expect("not repeated after a restart")
 	see("a", 14)
@@ -272,25 +198,144 @@ func TestCertificateExpiryWarnings(t *testing.T) {
 	see("a", 3)
 	h.expect("the old certificate again, already warned about")
 	see("c", 6)
+	see("c", 6)
+	see("c", 6)
 	h.expect("next certificate, already short", "ops: "+title(6), "oncall: "+title(6))
 }
 
 func TestRemovedAndPausedChecks(t *testing.T) {
-	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 0, tags: [web]}")
+	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 0, tags: [web]}", 1)
 	h.handle(probe.Result{At: time.Now(), Failure: probe.Down, Error: "x"})
 	h.expect("outage", "ops: Shop is down", "oncall: Shop is down")
 
 	o := h.cfg.Organizations[0]
 	o.PausedTags = []string{"web"}
-	h.restart()
-	if h.runner != nil {
-		t.Error("a paused check is still running")
-	}
+	h.handle(probe.Result{At: time.Now()})
 	h.expect("paused")
 
 	o.Checks = nil
-	h.restart()
 	h.expect("removed", "ops: shop is no longer monitored", "oncall: shop is no longer monitored")
+}
+
+// pattern has one letter per node: b sees a failure, g is fine, d is dead, - has not checked yet.
+func TestMajorityDecides(t *testing.T) {
+	down := []string{"ops: Shop is down", "oncall: Shop is down"}
+	up := []string{"ops: Shop is up again", "oncall: Shop is up again"}
+	for _, tc := range []struct {
+		pattern string
+		change  string // down, up or nothing
+	}{
+		{"b", "down"}, {"bb", "down"}, {"bbg", "down"}, {"bbd", "down"}, {"bb-", "down"}, {"bbbgg", "down"}, {"bdd", "down"},
+		{"bg", ""}, {"bgg", ""}, {"b--", ""}, {"bgd", ""}, {"bbggd", ""}, {"---", ""}, {"ddd", ""},
+	} {
+		h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 0}", len(tc.pattern))
+		cast := func(good, bad rune) {
+			for i, l := range tc.pattern {
+				switch l {
+				case bad:
+					h.nodes[i].handle(probe.Result{At: h.now, Failure: probe.Down, Error: "refused"})
+				case good:
+					h.nodes[i].handle(probe.Result{At: h.now})
+				case 'd':
+					h.nodes[i] = nil
+				}
+			}
+		}
+		cast('g', 'b')
+		if tc.change == "" {
+			h.expect(tc.pattern)
+			continue
+		}
+		h.expect(tc.pattern, down...)
+		// The same majority is needed to end it.
+		for i := range h.nodes {
+			if h.nodes[i] != nil {
+				h.nodes[i].votes = map[string]Vote{}
+			}
+		}
+		h.expect("no votes, for example after a leader change")
+		cast('b', 'g')
+		h.expect(tc.pattern+" turned around", up...)
+	}
+}
+
+func TestVotesForAnOldDefinitionDoNotCount(t *testing.T) {
+	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 0}", 3)
+	for _, n := range h.nodes {
+		n.handle(probe.Result{At: h.now, Failure: probe.Down, Error: "refused"})
+	}
+	h.cfg = load(t, "{name: Shop, url: 'http://new.example', retries: 0}")
+	h.expect("the address was corrected")
+}
+
+func TestOneNodeSeesTheOldCertificate(t *testing.T) {
+	h := newHarness(t, "{name: Shop, url: 'https://shop.example'}", 3)
+	see := func(node int, fingerprint string, days int) {
+		h.nodes[node].handle(probe.Result{At: h.now, Cert: &probe.CertInfo{Fingerprint: fingerprint, NotAfter: h.now.Add(time.Duration(days)*day + time.Hour)}})
+	}
+	see(0, "new", 90)
+	see(1, "new", 90)
+	see(2, "old", 5)
+	h.expect("one server was forgotten", "ops: Shop: certificate expires in 5 days", "oncall: Shop: certificate expires in 5 days")
+	h.nodes[2] = nil
+	h.expect("everyone left has seen only the new one", "ops: Shop: certificate was renewed", "oncall: Shop: certificate was renewed")
+}
+
+func TestSchedulerFollowsTheConfiguration(t *testing.T) {
+	var hits [3]atomic.Int64
+	site := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hits[r.URL.Path[1]-'0'].Add(1) }))
+	defer site.Close()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := NewScheduler("n", st)
+	defer s.Stop()
+	check := func(id, path string) string {
+		return fmt.Sprintf("{name: %s, url: '%s/%s'}", id, site.URL, path)
+	}
+	fast := func(checks ...string) *config.Config {
+		cfg := load(t, strings.Join(checks, ", "))
+		for _, c := range cfg.Organizations[0].Checks {
+			c.Interval = 20 * time.Millisecond
+		}
+		return cfg
+	}
+	voters := func() (ids []string) {
+		for _, v := range s.Votes() {
+			if v.Kind == kindDown {
+				ids = append(ids, v.Check)
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	settle := func(want ...string) {
+		t.Helper()
+		for range 200 {
+			if slices.Equal(voters(), want) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("votes for %q, want %q", voters(), want)
+	}
+	s.Apply(fast(check("a", "0"), check("b", "1")), 1)
+	settle("a", "b")
+	kept := s.runners[checkID{"acme", "a"}]
+	s.Apply(fast(check("a", "0"), check("b", "2"), check("c", "0")), 1)
+	settle("a", "b", "c")
+	if s.runners[checkID{"acme", "a"}] != kept {
+		t.Error("an unchanged check was restarted")
+	}
+	before := hits[1].Load()
+	time.Sleep(100 * time.Millisecond)
+	if hits[1].Load() > before+1 || hits[2].Load() == 0 {
+		t.Error("the changed check still uses its old address")
+	}
+	s.Apply(fast(check("c", "0")), 1)
+	settle("c")
 }
 
 func TestSchedule(t *testing.T) {

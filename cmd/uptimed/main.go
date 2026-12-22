@@ -1,4 +1,5 @@
-// Command uptimed checks sites and certificates and alerts when they fail.
+// Command uptimed checks sites and certificates and alerts when they fail. Any
+// number of nodes can work together as one.
 package main
 
 import (
@@ -9,108 +10,372 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime/debug"
-	"sync"
+	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"uptimed/internal/cluster"
 	"uptimed/internal/config"
-	"uptimed/internal/monitor"
-	"uptimed/internal/notify"
+	"uptimed/internal/mesh"
 	"uptimed/internal/probe"
-	"uptimed/internal/store"
 )
 
-const usage = `Usage: uptimed <command> [-config uptimed.yaml]
+const usage = `Usage: uptimed <command> [flags]
 
-  run              run all checks and send alerts
-  validate         check the configuration file
-  test ORG/CHECK   run one check now and show the result, without alerting
-  status           show the state and response times of all checks
+A single node:
+  run -config FILE           run all checks and send alerts
+  init -name NAME            the same as a service: then use run and apply
+
+A cluster:
+  init -name NAME -public HOST       create a cluster with this node as its first
+  token                              create a one-time token for a new node
+  join URL TOKEN -name NAME          make this machine a node of a cluster
+  run                                run this node
+  net                                run the private network, as a user of its own
+  apply -config FILE                 give all nodes a new configuration
+  node remove NAME                   remove a node
+  node rotate-key NAME               give a node a new network key
+  mode cluster -public HOST          turn a running single node into a cluster
+
+Anywhere:
+  status                     show nodes, checks and open problems
+  validate -config FILE      check a configuration file
+  test ORG/CHECK -config FILE        run one check now, without alerting
+  version                    show the version
+
+Flags:
+  -data DIR      where this node keeps its data
+  -public HOST   address others can reach this node at, if there is one
+  -listen ADDR   where a public node accepts new nodes, default :443
+  -socket FILE   connection to the private network process
+  -port PORT     UDP port of the private network, default 51820
 `
+
+var version = "dev" // set when building a release
+
+type options struct {
+	config, data, name, public, listen, socket string
+	port                                       int
+	args                                       []string
+}
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
-	flags.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	path := flags.String("config", "uptimed.yaml", "")
-	flags.Parse(os.Args[2:])
-
-	commands := map[string]func(*config.Config, []string) error{
-		"run": run, "validate": validate, "test": test, "status": status,
+	commands := map[string]func(*options) error{
+		"run": run, "net": network, "init": create, "join": join, "token": token, "apply": apply, "node": node, "mode": mode,
+		"status": status, "validate": validate, "test": test,
+		"version": func(*options) error { fmt.Println(version); return nil },
 	}
 	command, ok := commands[os.Args[1]]
 	if !ok {
-		flags.Usage()
+		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	cfg, err := config.Load(*path)
-	if err == nil {
-		err = command(cfg, flags.Args())
-	}
-	if err != nil {
+	if err := command(parse(os.Args[2:])); err != nil {
 		fmt.Fprintln(os.Stderr, "uptimed:", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg *config.Config, _ []string) error {
-	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(80 << 20)
+func parse(args []string) *options {
+	o := &options{}
+	f := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	f.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	f.StringVar(&o.config, "config", "", "")
+	f.StringVar(&o.data, "data", os.Getenv("UPTIMED_DATA"), "")
+	f.StringVar(&o.name, "name", "", "")
+	f.StringVar(&o.public, "public", "", "")
+	f.StringVar(&o.listen, "listen", ":443", "")
+	f.StringVar(&o.socket, "socket", "/run/uptimed-net/net.sock", "")
+	f.IntVar(&o.port, "port", mesh.DefaultUDPPort, "")
+	for f.Parse(args); f.NArg() > 0; f.Parse(args) { // flags may come after other arguments
+		o.args = append(o.args, f.Arg(0))
+		args = f.Args()[1:]
 	}
-	st, err := store.Open(cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	// Two processes on the same data would both send alerts.
-	lock, err := os.OpenFile(filepath.Join(cfg.DataDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another uptimed is already using %s", cfg.DataDir)
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	sender := notify.New(cfg, st)
-	sendCtx, stopSending := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Go(func() { sender.Run(sendCtx) })
-	slog.Info("started", "node", cfg.Node, "data", cfg.DataDir)
-	err = monitor.New(cfg, st, sender).Run(ctx)
-	stopSending()
-	wg.Wait() // let messages being sent finish, so they are not repeated on restart
-	slog.Info("stopped")
-	return err
+	return o
 }
 
-func validate(cfg *config.Config, _ []string) error {
+// use picks the data directory. Root becomes the directory's owner, so that
+// files get the right owner and nothing runs with more rights than it needs.
+func (o *options) use() error {
+	if o.data == "" {
+		o.data = "data"
+		if _, err := os.Stat("/var/lib/uptimed"); err == nil {
+			o.data = "/var/lib/uptimed"
+		}
+	}
+	info, err := os.Stat(o.data)
+	if err != nil || os.Geteuid() != 0 {
+		return nil
+	}
+	owner := info.Sys().(*syscall.Stat_t)
+	if owner.Uid == 0 {
+		return nil
+	}
+	var groups []int
+	if u, err := user.LookupId(fmt.Sprint(owner.Uid)); err == nil {
+		ids, _ := u.GroupIds()
+		for _, id := range ids {
+			if g, err := strconv.Atoi(id); err == nil {
+				groups = append(groups, g)
+			}
+		}
+	}
+	return errors.Join(syscall.Setgroups(groups), syscall.Setgid(int(owner.Gid)), syscall.Setuid(int(owner.Uid)))
+}
+
+func (o *options) where() cluster.Public {
+	if o.public == "" {
+		return cluster.Public{}
+	}
+	return cluster.Public{Host: o.public, Listen: o.listen}
+}
+
+func (o *options) load() (*config.Config, []byte, error) {
+	if o.config == "" {
+		o.config = "uptimed.yaml"
+	}
+	return config.Load(o.config)
+}
+
+func interrupted() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+func limitMemory(mb int64) {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(mb << 20)
+	}
+}
+
+func run(o *options) error {
+	limitMemory(80)
+	var yaml []byte
+	name := "master"
+	if o.config != "" {
+		cfg, b, err := o.load()
+		if err != nil {
+			return err
+		}
+		yaml, name = b, cfg.Node
+		if o.data == "" {
+			o.data = cfg.DataDir
+		}
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if !cluster.Exists(o.data) {
+		if yaml == nil {
+			return fmt.Errorf("%s has no node yet: use init or join first, or -config for a single node", o.data)
+		}
+		if err := cluster.Init(o.data, name, cluster.NetworkSingle, cluster.Public{}); err != nil {
+			return err
+		}
+	}
+	id, err := cluster.ReadIdentity(o.data)
+	if err != nil {
+		return err
+	}
+	opt := cluster.Options{Dir: o.data, Version: version, Timing: cluster.DefaultTiming()}
+	if id.Network == cluster.NetworkSingle {
+		opt.Timing.Election, opt.Timing.Lease = 500*time.Millisecond, 500*time.Millisecond // nobody else to wait for
+	} else {
+		opt.Network = mesh.Client{Socket: o.socket}
+		if yaml != nil {
+			slog.Warn("ignoring -config, because this node is in a cluster: use uptimed apply")
+			yaml = nil
+		}
+	}
+	n, err := cluster.Open(opt)
+	if err != nil {
+		return err
+	}
+	ctx, stop := interrupted()
+	defer stop()
+	go func() {
+		if err := n.Admin(ctx); err != nil {
+			slog.Error("the command line cannot connect to this node", "error", err)
+		}
+	}()
+	if yaml != nil {
+		go func() {
+			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			if err := n.Apply(wait, yaml); err != nil && ctx.Err() == nil {
+				slog.Error("cannot use the configuration", "error", err)
+			}
+		}()
+	}
+	switch err := n.Run(ctx); {
+	case errors.Is(err, cluster.ErrRemoved):
+		// Ending would only make systemd start it again.
+		slog.Error("this node was removed from the cluster and does nothing now; to use this machine again, delete the data directory and join", "data", o.data)
+		<-ctx.Done()
+		return nil
+	case !errors.Is(err, cluster.ErrRestart):
+		return err
+	}
+	slog.Info("this node is now a cluster of one, start it again to continue")
+	return nil
+}
+
+func network(o *options) error {
+	limitMemory(40)
+	if o.data == "" {
+		o.data = "/var/lib/uptimed-net"
+	}
+	ctx, stop := interrupted()
+	defer stop()
+	return mesh.Run(ctx, o.data, o.socket, o.port, mesh.Restrict)
+}
+
+func hostname() string {
+	h, _ := os.Hostname()
+	h, _, _ = strings.Cut(strings.ToLower(h), ".")
+	return h
+}
+
+func create(o *options) error {
+	if o.name == "" {
+		o.name = hostname()
+	}
+	network, what := cluster.NetworkWireGuard, "a cluster with node "+o.name
+	if o.public == "" {
+		network, what = cluster.NetworkSingle, "the single node "+o.name+"; for a cluster, continue with: uptimed mode cluster -public HOST"
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if err := cluster.Init(o.data, o.name, network, o.where()); err != nil {
+		return err
+	}
+	fmt.Println("created " + what)
+	return nil
+}
+
+func join(o *options) error {
+	if len(o.args) != 2 {
+		return errors.New("join needs the address and token that uptimed token shows")
+	}
+	if o.name == "" {
+		o.name = hostname()
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	ctx, stop := interrupted()
+	defer stop()
+	if err := cluster.Join(ctx, o.data, o.args[0], o.args[1], o.name, version, mesh.Client{Socket: o.socket}, o.where()); err != nil {
+		return err
+	}
+	fmt.Printf("joined the cluster as node %s\n", o.name)
+	return nil
+}
+
+func token(o *options) error {
+	if err := o.use(); err != nil {
+		return err
+	}
+	var command string
+	if err := cluster.Call(o.data, "/token", struct{}{}, &command); err != nil {
+		return err
+	}
+	fmt.Println("Run this on the new machine within an hour. It works once:")
+	fmt.Println()
+	fmt.Println("  " + command)
+	return nil
+}
+
+func apply(o *options) error {
+	cfg, yaml, err := o.load() // as root, because the file may only be readable by root
+	if err != nil {
+		return err
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if err := cluster.Call(o.data, "/apply", yaml, nil); err != nil {
+		return err
+	}
+	fmt.Println("saved:", count(cfg))
+	return nil
+}
+
+func node(o *options) error {
+	paths := map[string]string{"remove": "/remove", "rotate-key": "/rotate"}
+	if len(o.args) != 2 || paths[o.args[0]] == "" {
+		return errors.New("use: uptimed node remove NAME, or uptimed node rotate-key NAME")
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if err := cluster.Call(o.data, paths[o.args[0]], o.args[1], nil); err != nil {
+		return err
+	}
+	if o.args[0] == "remove" {
+		fmt.Printf("removed %s; if it may have been hacked, also change the webhooks and secrets in the configuration, because it knew them\n", o.args[1])
+	} else {
+		fmt.Printf("%s will change its key within a few seconds\n", o.args[1])
+	}
+	return nil
+}
+
+func mode(o *options) error {
+	if len(o.args) != 1 || o.args[0] != "cluster" || o.public == "" {
+		return errors.New("use: uptimed mode cluster -public HOST")
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if _, err := (mesh.Client{Socket: o.socket}).Keys(); err != nil {
+		return err
+	}
+	if err := cluster.Call(o.data, "/public", o.where(), nil); err != nil {
+		return err
+	}
+	fmt.Println("this node is now a cluster of one and restarts; add nodes with uptimed token")
+	return nil
+}
+
+func count(cfg *config.Config) string {
 	checks := 0
 	for _, o := range cfg.Organizations {
 		checks += len(o.Checks)
 	}
-	fmt.Printf("configuration is valid: %d organizations, %d checks\n", len(cfg.Organizations), checks)
-	return nil
+	return fmt.Sprintf("%d organizations, %d checks", len(cfg.Organizations), checks)
 }
 
-func test(cfg *config.Config, args []string) error {
-	if len(args) != 1 {
+func validate(o *options) error {
+	cfg, _, err := o.load()
+	if err == nil {
+		fmt.Println("configuration is valid:", count(cfg))
+	}
+	return err
+}
+
+func test(o *options) error {
+	if len(o.args) != 1 {
 		return errors.New("test needs one ORG/CHECK")
 	}
-	for _, o := range cfg.Organizations {
-		for _, c := range o.Checks {
-			if o.ID+"/"+c.ID != args[0] {
+	cfg, _, err := o.load()
+	if err != nil {
+		return err
+	}
+	for _, org := range cfg.Organizations {
+		for _, c := range org.Checks {
+			if org.ID+"/"+c.ID != o.args[0] {
 				continue
 			}
-			r := probe.New(c, o.AllowPrivate).Run(context.Background())
+			r := probe.New(c, org.AllowPrivate).Run(context.Background())
 			ms := func(d time.Duration) string { return d.Round(100 * time.Microsecond).String() }
 			t := r.Timing
 			fmt.Printf("%s\n  DNS %s, connect %s, TLS %s, wait %s, download %s, total %s\n",
@@ -128,42 +393,76 @@ func test(cfg *config.Config, args []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no check named %s", args[0])
+	return fmt.Errorf("no check named %s", o.args[0])
 }
 
-func status(cfg *config.Config, _ []string) error {
-	st, err := store.Open(cfg.DataDir)
-	if err != nil {
+func status(o *options) error {
+	if o.data == "" && o.config != "" {
+		if cfg, _, err := o.load(); err == nil {
+			o.data = cfg.DataDir
+		}
+	}
+	if err := o.use(); err != nil {
 		return err
 	}
-	defer st.Close()
+	var s cluster.Status
+	if err := cluster.Call(filepath.Clean(o.data), "/status", struct{}{}, &s); err != nil {
+		return err
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "CHECK\tSTATE\tUPTIME 24H\tMEDIAN\t95TH PCT\tCERTIFICATE\tDETAIL")
-	for _, o := range cfg.Organizations {
-		for _, c := range o.Checks {
-			s, err := st.Summary(o.ID, c.ID, time.Now().Add(-24*time.Hour))
-			if err != nil {
-				return err
-			}
-			state, uptime, cert := "up", "-", "-"
-			if s.Failure != "" {
-				state = s.Failure
-			}
-			if s.Last.IsZero() {
-				state = "no data"
-			}
-			if o.PausedCheck(c) {
-				state = "paused"
-			}
-			if s.Runs > 0 {
-				uptime = fmt.Sprintf("%.2f%%", 100*float64(s.Good)/float64(s.Runs))
-			}
-			if !s.CertExpires.IsZero() {
-				cert = fmt.Sprintf("%d days", int(time.Until(s.CertExpires).Hours()/24))
-			}
-			fmt.Fprintf(w, "%s/%s\t%s\t%s\t%s\t%s\t%s\t%s\n", o.ID, c.ID, state, uptime,
-				s.Median.Round(time.Millisecond), s.P95.Round(time.Millisecond), cert, s.Error)
+	if s.Network != cluster.NetworkSingle {
+		if s.Leader == "" {
+			fmt.Fprintln(w, "No leader: more than half of the voting nodes must be online to alert or accept changes.")
 		}
+		fmt.Fprintln(w, "NODE\tROLE\tSTATE\tADDRESS\tLINK FROM "+s.Node+"\tVERSION")
+		for _, n := range s.Nodes {
+			role, state, link := "standby", "online", "relayed"
+			if n.Voter {
+				role = "voter"
+			}
+			if n.Name == s.Leader {
+				role = "leader"
+			}
+			if s.Leader == "" {
+				role, state = "?", "?"
+			} else if !n.Online {
+				state, link = "offline for "+n.Silent.Round(time.Second).String(), "-"
+			}
+			if n.Name == s.Node {
+				link = "this node"
+			} else if n.Direct {
+				link = "direct"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Name, role, state, n.IP, link, n.Running)
+		}
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintln(w, "CHECK\tSTATE\tUPTIME 24H\tMEDIAN\t95TH PCT\tCERTIFICATE\tDETAIL")
+	for _, c := range s.Checks {
+		state, uptime, cert, detail := "up", "-", "-", c.Error
+		if c.Failure != "" {
+			state = "failing here"
+		}
+		if c.Last.IsZero() {
+			state = "no data"
+		}
+		if len(c.Problems) > 0 {
+			state, detail = "ALERT", strings.Join(c.Problems, "; ")
+		}
+		if c.Paused {
+			state = "paused"
+		}
+		if c.Runs > 0 {
+			uptime = fmt.Sprintf("%.2f%%", 100*float64(c.Good)/float64(c.Runs))
+		}
+		if !c.CertExpires.IsZero() {
+			cert = fmt.Sprintf("%d days", int(time.Until(c.CertExpires).Hours()/24))
+		}
+		fmt.Fprintf(w, "%s/%s\t%s\t%s\t%s\t%s\t%s\t%s\n", c.Org, c.ID, state, uptime,
+			c.Median.Round(time.Millisecond), c.P95.Round(time.Millisecond), cert, detail)
+	}
+	if s.Waiting > 0 {
+		fmt.Fprintf(w, "\n%d messages are waiting to be delivered\n", s.Waiting)
 	}
 	return w.Flush()
 }

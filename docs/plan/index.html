@@ -179,16 +179,16 @@ nav{display:flex;gap:4px 22px;padding-top:18px}nav a{color:inherit;font-weight:6
 <div><h3>Remove</h3><ol class="steps"><li>Click Remove, or run the command on any node.</li><li>The cluster agrees on the new member list.</li><li>The node's certificate and tunnel key are refused from then on.</li><li>Its checks move to the remaining nodes.</li></ol></div>
 </div>
 <pre><code># a cluster
-uptimed init   --name master --gateway --public-addr status.example.com
-uptimed token  create --ttl 1h
-uptimed join   --name node-2 --peer https://status.example.com --token &lt;token&gt;
-uptimed node   remove node-2
+uptimed init  -name master -public status.example.com
+uptimed token                 # prints the command for one new node
+uptimed join  https://status.example.com &lt;token&gt; -name node-2
+uptimed node  remove node-2
 
 # one node only
-uptimed init   --name master --mode single --public-addr status.example.com
-uptimed mode   cluster        # later, when you want to add nodes</code></pre>
+uptimed init  -name master
+uptimed mode  cluster -public status.example.com   # later, when you want to add nodes</code></pre>
 <div class="cols" style="margin-top:24px">
-<div><h3>Single-node mode</h3><p>Everything works on one machine: checks, alerts, graphs, users and organizations. WireGuard stays off and its port stays closed.</p></div>
+<div><h3>Single-node mode</h3><p>Everything works on one machine: checks, alerts, graphs, users and organizations. WireGuard is not started.</p></div>
 <div><h3>What one node cannot do</h3><p>Nothing takes over if it stops, and a network problem at that node looks like an outage. To reduce false alarms, it retries three times instead of once before alerting.</p></div>
 <div><h3>How many voters</h3><p>The cluster keeps 1, 3 or 5 voters, since an even number adds no safety. Extra nodes run checks on standby, and one replaces a voter gone for 10 minutes. Offline nodes are reported, never removed automatically.</p></div>
 </div>
@@ -219,8 +219,8 @@ uptimed mode   cluster        # later, when you want to add nodes</code></pre>
 </svg></div><figcaption>What happens to nodes 2 and 3 when the master stops. Some strict office or home routers block direct tunnels, so those pairs are relayed through a public node.</figcaption></figure>
 <div class="cols">
 <div><h3>Avoid depending on the master</h3><p>If any link is relayed, open UDP 51820 on a second node so it can relay too. The Nodes page marks each link direct or relayed, and warns if losing one node would break the majority.</p></div>
-<div><h3>What still needs a public node</h3><p>Joining a new machine. Also, if two nodes behind routers restart while the master is down, they may not find each other until a public node returns.</p></div>
-<div><h3>Using a network you already have</h3><p>If all nodes share a VPC or run Tailscale, <code>--network existing</code> turns the built-in WireGuard off. Nodes then need port 7443 open between them.</p></div>
+<div><h3>What still needs a public node</h3><p>Joining a new machine, and passing on traffic for pairs that cannot connect directly. Nodes remember where they last reached each other, so they usually find each other again after a restart without the master.</p></div>
+<div><h3>Using a network you already have</h3><p>Not built yet. If all nodes share a VPC or run Tailscale, <code>--network existing</code> will turn the built-in WireGuard off. Nodes will then need port 7443 open between them.</p></div>
 </div>
 <h3 style="margin-top:28px">Reaching a private node when the master is down</h3>
 <p>Each private node serves the dashboard on its own <code>localhost:8080</code>, which you reach through a tunnel. Then open <code>http://localhost:8080</code>:</p>
@@ -253,11 +253,11 @@ ssh -L 8080:localhost:8080 you@node-2</code></pre>
 <table class="stack"><thead><tr><th>What goes wrong</th><th>What the attacker gets</th><th>What stops them</th></tr></thead><tbody>
 <tr><td>WireGuard's encryption is broken</td><td>A view of the tunnel traffic</td><td>It is encrypted a second time with mutual TLS. Without a node certificate, they cannot join or change anything</td></tr>
 <tr><td>A node's WireGuard key is stolen</td><td>Access to one port, 7443, inside the tunnel. SSH and other host services are not on this network</td><td>Mutual TLS refuses them. Removing the node cancels its key</td></tr>
-<tr><td>A bug lets them run code</td><td>The network process: that node's WireGuard key, and the ability to disrupt its traffic or make outbound connections</td><td>Separate user, no root, no access to app data, restricted system calls, capped memory. Taking the host needs a second bug in Linux</td></tr>
+<tr><td>A bug lets them run code</td><td>The network process: that node's WireGuard key, and the ability to disrupt its traffic or send UDP packets from its port</td><td>Separate user, no root, no access to app data, no way to open connections or start programs, capped memory. Taking the host needs a second bug in Linux</td></tr>
 <tr><td>The main process is hacked another way</td><td><strong>Every organization's secrets</strong>, since each node holds a full copy. Not root</td><td>Containment does not help here. Remove the node and replace all secrets. A key rotation command and written steps are part of the plan</td></tr></tbody></table>
-<p style="margin-top:14px"><strong>Tested:</strong> two WireGuard peers exchanged data inside one ordinary process on a Mac, without root or a new network interface, using about 11 MB of memory. The rest of the machine could not reach the tunnel address. The Linux restrictions are not tested yet.</p>
+<p style="margin-top:14px"><strong>Tested on Linux:</strong> hostile code ran in place of the network process, under the same restrictions. All 17 attacks that worked without the restrictions failed with them, among them reading other files, starting a program, connecting to the host, the local network or the metadata address, and opening another port. Going over the memory limit stopped only that process.</p>
 <h3 style="margin-top:28px">WireGuard protections required before release</h3>
-<p>These are part of the cluster phase, not later hardening. Each has an automated test, and <strong>the cluster version does not ship until every test passes on Linux</strong>.</p>
+<p>These are part of the cluster phase, not later hardening. <strong>All of them are built, and their tests pass on Linux</strong>, in containers. A run on real EC2 instances is still to come.</p>
 <table class="stack"><thead><tr><th>Protection</th><th>Rule</th><th>Test that must pass</th></tr></thead><tbody>
 <tr><td>Joining</td><td>Tokens work once and expire after an hour by default. They include the cluster's fingerprint, so a new node cannot be tricked by a fake master. Failed attempts are rate limited</td><td>A reused, expired or altered token is refused. A node refuses a fake master</td></tr>
 <tr><td>Keys</td><td>Created on the node, readable only by the network process, never sent or logged. Replaced every 90 days, or on demand</td><td>Another user on the host cannot read the key. Replacing it does not interrupt the cluster</td></tr>
@@ -276,7 +276,7 @@ ssh -L 8080:localhost:8080 you@node-2</code></pre>
 </section>
 
 <section id="ec2"><h2>Light enough for a free-tier EC2 instance</h2>
-<p>The target machine is a <code>t3.micro</code> or <code>t4g.micro</code>: 1 GB of memory and 2 shared vCPUs that may average 10% each. These are design budgets, to be measured in the first build phase.</p>
+<p>The target machine is a <code>t3.micro</code> or <code>t4g.micro</code>: 1 GB of memory and 2 shared vCPUs that may average 10% each. These are design budgets. In the Linux tests, with one check, the two processes of a node peaked at about 53 MB together. A day with 50 checks on a real instance is still to be measured.</p>
 <div class="cols">
 <div><h3>Memory: under 100 MB</h3><p>One static binary per node, for x86 and ARM. In a cluster it runs as two processes, both inside this budget. No Docker, database server, Redis or Node.js on the instance. The dashboard is compiled beforehand.</p></div>
 <div><h3>CPU: under the 10% baseline</h3><p>Checks are spread across the interval and limited to 20 at once. Raft writes only when something changes, not on every check.</p></div>
@@ -401,10 +401,10 @@ const org=()=>{const[u,m]=O[$('org').selectedIndex];$('use').textContent=u;$('me
 $('org').onchange=org;org();
 
 $('phases').innerHTML=[
-['Single node','HTTP, TCP and certificate checks with all request, response and tag settings from YAML. Blocked private addresses, response time storage, Slack and PagerDuty. Every record belongs to an organization from the start.','A stopped test site gives one alert and one recovery in each channel. Expired, wrong-host and untrusted certificates are each identified. A check aimed at a blocked address fails, even through a redirect. With 50 checks for 24 hours on a micro instance, it stays within budget.'],
-['Cluster over WireGuard','The restricted network process, join and remove, direct tunnels, relay fallback, Raft, mutual TLS, proxying to the leader, majority voting, notification claims.','Three machines on different networks, with only the master reachable, form a cluster with one command each. Stop the master: the other two save a change and send alerts. Kill the leader at each step of an alert: none is lost, and only Slack can repeat. Every required WireGuard protection passes its test on Linux.'],
-['Accounts and organizations','The API, passwords with two-step codes, Google sign-in, invitations, roles, organizations, limits, audit log.','Every API call made from the wrong organization or role is refused. A disabled user loses access on all connected nodes. Sign-in works while the master is down.'],
-['Dashboard','All pages, check editor with Test now, tag filters, response time graphs, members, organization switcher, live updates.','Everything works from the master and through a tunnel to a private node. A year of response times loads on a micro instance.'],
-['Hardening','External heartbeat, majority-loss recovery, key rotation, standby promotion, backups, metrics, systemd service and an optional Docker image.','A cluster cut in two never alerts from both sides. A lost majority is recovered by following the written steps.']
+['1. Single node (built)','HTTP, TCP and certificate checks with all request, response and tag settings from YAML. Blocked private addresses, response time storage, Slack and PagerDuty. Every record belongs to an organization from the start.','A stopped test site gives one alert and one recovery in each channel. Expired, wrong-host and untrusted certificates are each identified. A check aimed at a blocked address fails, even through a redirect. With 50 checks for 24 hours on a micro instance, it stays within budget.'],
+['2. Cluster over WireGuard (built)','The restricted network process, join and remove, direct tunnels, relay fallback, Raft, mutual TLS, proxying to the leader, majority voting, notification claims, key replacement, standby nodes, systemd services.','Three machines on different networks, with only the master reachable, form a cluster with one command each. Stop the master: the other two save a change and send alerts. Kill the leader at each step of an alert: none is lost, and only Slack can repeat. Every required WireGuard protection passes its test on Linux.'],
+['3. Accounts and organizations','The API, passwords with two-step codes, Google sign-in, invitations, roles, organizations, limits, audit log.','Every API call made from the wrong organization or role is refused. A disabled user loses access on all connected nodes. Sign-in works while the master is down.'],
+['4. Dashboard','All pages, check editor with Test now, tag filters, response time graphs, members, organization switcher, live updates.','Everything works from the master and through a tunnel to a private node. A year of response times loads on a micro instance.'],
+['5. Hardening','External heartbeat, majority-loss recovery, using an existing network, backups, metrics and an optional Docker image.','A cluster cut in two never alerts from both sides. A lost majority is recovered by following the written steps.']
 ].map(p=>`<div class="phase"><h3>${p[0]}</h3><p><b>Build</b>${p[1]}</p><p><b>Done when</b>${p[2]}</p></div>`).join('');
 }</script></body></html>

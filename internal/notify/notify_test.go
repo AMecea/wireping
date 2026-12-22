@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"uptimed/internal/config"
-	"uptimed/internal/store"
+	"uptimed/internal/state"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -27,6 +27,23 @@ func reply(code int, header ...string) transport {
 		}
 		return &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader("no")), Request: r}, nil
 	}
+}
+
+const claim = 30 * time.Second
+
+// queue records what happens to the one message in it.
+type queue struct {
+	cfg      *config.Config
+	finished string
+	retryAt  time.Time
+}
+
+func (q *queue) Claim(int) ([]state.Note, error)   { return nil, nil }
+func (q *queue) Retry(_ int64, at time.Time) error { q.retryAt = at; return nil }
+func (q *queue) Org(id string) *config.Org         { return q.cfg.Org(id) }
+func (q *queue) Finish(_ int64, delivered bool) error {
+	q.finished = map[bool]string{true: "sent", false: "failed"}[delivered]
+	return nil
 }
 
 func TestDeliveryFailures(t *testing.T) {
@@ -57,34 +74,27 @@ organizations:
 		"unknown":         {reply(200), "removed", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			st, err := store.Open(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer st.Close()
-			s := New(cfg, st)
+			q := &queue{cfg: cfg}
+			s := New(q, claim)
 			s.SetTransport(tc.transport)
 			now := time.Now()
-			i := &store.Incident{ID: "i", Org: "acme", CheckID: "c", Kind: "down", Opened: now}
-			if err := st.SaveIncident(i, []store.Notification{{Key: "k", Destination: tc.dest, Payload: []byte("{}"), Created: now}}); err != nil {
-				t.Fatal(err)
-			}
-			notes, _ := st.Claim(now, 1)
-			s.deliver(notes[0])
-			if tc.retryIn == 0 {
-				if n, _ := st.Claim(now.Add(100*time.Hour), 1); len(n) != 0 {
-					t.Error("a hopeless notification is retried")
-				}
-				return
-			}
-			if n, _ := st.Claim(now.Add(tc.retryIn-2*time.Second), 1); len(n) != 0 {
-				t.Error("retried too early")
-			}
-			if n, _ := st.Claim(now.Add(tc.retryIn+2*time.Second), 1); len(n) != 1 {
-				t.Error("not retried")
+			s.deliver(state.Note{ID: 7, Org: "acme", Destination: tc.dest, Payload: []byte("{}"), Created: now, Attempts: 1, Claimed: now.Add(claim)})
+			if wait := q.retryAt.Sub(now).Round(time.Second); tc.retryIn == 0 && (q.finished != "failed" || !q.retryAt.IsZero()) {
+				t.Errorf("a hopeless notification ended as %q, retry at %s", q.finished, q.retryAt)
+			} else if tc.retryIn > 0 && (q.finished != "" || wait != tc.retryIn) {
+				t.Errorf("%q, retry in %s, want %s", q.finished, wait, tc.retryIn)
 			}
 		})
 	}
+	t.Run("claim about to end", func(t *testing.T) {
+		q := &queue{cfg: cfg}
+		s := New(q, claim)
+		s.SetTransport(transport(func(*http.Request) (*http.Response, error) {
+			t.Error("sent although another node may be sending it too")
+			return nil, errors.New("x")
+		}))
+		s.deliver(state.Note{ID: 7, Org: "acme", Destination: "ops", Payload: []byte("{}"), Claimed: time.Now().Add(claim / 3)})
+	})
 	if logs.Len() == 0 || strings.Contains(logs.String(), secret) {
 		t.Errorf("the Slack address must not be logged:\n%s", &logs)
 	}
