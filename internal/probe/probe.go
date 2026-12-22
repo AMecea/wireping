@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"uptimed/internal/config"
+	"wireping/internal/config"
 )
 
 type Failure string
@@ -28,7 +28,7 @@ const (
 	BadCert   Failure = "certificate"
 	maxBody           = 1 << 20
 	maxError          = 300
-	userAgent         = "uptimed/1"
+	userAgent         = "wireping/1"
 )
 
 type Timing struct{ DNS, Connect, TLS, Wait, Download, Total time.Duration }

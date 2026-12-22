@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"uptimed/internal/probe"
+	"wireping/internal/probe"
 )
 
 func open(t *testing.T) *Store {

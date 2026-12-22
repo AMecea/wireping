@@ -1,19 +1,19 @@
 # The private network. This process parses packets from the internet, so it gets
 # nothing it could use against the host if it were hacked.
 [Unit]
-Description=Uptimed private network
+Description=WirePing private network
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-User=uptimed-net
-Group=uptimed-net
-ExecStart=/usr/local/bin/uptimed net -data /var/lib/uptimed-net -socket /run/uptimed-net/net.sock -port 51820
+User=wireping-net
+Group=wireping-net
+ExecStart=/usr/local/bin/wireping net -data /var/lib/wireping-net -socket /run/wireping-net/net.sock -port 51820
 Restart=always
 RestartSec=2
-StateDirectory=uptimed-net
+StateDirectory=wireping-net
 StateDirectoryMode=0700
-RuntimeDirectory=uptimed-net
+RuntimeDirectory=wireping-net
 RuntimeDirectoryMode=0750
 UMask=0077
 
@@ -30,9 +30,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectProc=invisible
 ProcSubset=pid
-InaccessiblePaths=-/var/lib/uptimed -/etc/uptimed
+InaccessiblePaths=-/var/lib/wireping -/etc/wireping
 NoExecPaths=/
-ExecPaths=/usr/local/bin/uptimed
+ExecPaths=/usr/local/bin/wireping
 MemoryDenyWriteExecute=yes
 
 # Network: packets to the host itself or the cloud's metadata service are

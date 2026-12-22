@@ -12,7 +12,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/state"
+	"wireping/internal/state"
 )
 
 const maxBody = 8 << 20

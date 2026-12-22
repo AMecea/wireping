@@ -1,4 +1,4 @@
-# uptimed
+# WirePing
 
 Uptime and certificate monitoring with Slack and PagerDuty alerts, on one machine or on several that
 watch together. The full design is in `docs/plan/index.html`.
@@ -18,43 +18,43 @@ internet: open **TCP 443** and **UDP 51820** on it. The others need no open port
 Copy the archive to each machine (`arm64` for t4g, `amd64` for t3), unpack it, and as root:
 
 ```sh
-./install.sh                                              # on every machine
+./install.sh                                               # on every machine
 
-uptimed init -name master -public status.example.com      # on the master
-uptimed token                                             # prints the command for one new node
+wireping init -name master -public status.example.com      # on the master
+wireping token                                             # prints the command for one new node
 
-uptimed join https://status.example.com join-... -name two    # on the new node, with a token of its own
+wireping join https://status.example.com join-... -name two    # on the new node, with a token of its own
 ```
 
 Then, on any node:
 
 ```sh
-uptimed apply -config uptimed.yaml        # gives all nodes the configuration
-uptimed status                            # nodes, checks, uptime and response times
-uptimed node remove two
-uptimed node rotate-key two               # happens by itself every 90 days
+wireping apply -config wireping.yaml       # gives all nodes the configuration
+wireping status                            # nodes, checks, uptime and response times
+wireping node remove two
+wireping node rotate-key two               # happens by itself every 90 days
 ```
 
 `${env:...}` and `${file:...}` in the configuration are filled in on the machine where you run `apply`.
 
-**Update** one node at a time: run `install.sh` from the new archive, and wait until `uptimed status`
+**Update** one node at a time: run `install.sh` from the new archive, and wait until `wireping status`
 shows the node online before you go on.
 
 ## A single node
 
 ```sh
-cp uptimed.example.yaml uptimed.yaml      # then edit it
+cp wireping.example.yaml wireping.yaml     # then edit it
 export API_TOKEN=... SLACK_WEBHOOK_URL=... PAGERDUTY_ROUTING_KEY=...
 
-go build -o bin/uptimed ./cmd/uptimed
-bin/uptimed validate                      # check the file
-bin/uptimed test acme/public-api          # run one check now, without alerting
-bin/uptimed run                           # run everything, restart it after a change
+go build -o bin/wireping ./cmd/wireping
+bin/wireping validate                      # check the file
+bin/wireping test acme/public-api          # run one check now, without alerting
+bin/wireping run                           # run everything, restart it after a change
 ```
 
-As a service on a server: `install.sh`, `uptimed init -name master` without `-public`, then
-`uptimed apply -config uptimed.yaml`. WireGuard is not started. Later, `uptimed mode cluster -public HOST`
-turns the node into the first of a cluster and keeps its data.
+As a service on a server: `install.sh`, `wireping init -name master` without `-public`, then
+`wireping apply -config wireping.yaml`. WireGuard is not started. Later,
+`wireping mode cluster -public HOST` turns the node into the first of a cluster and keeps its data.
 
 ## What to expect from a cluster
 
@@ -64,7 +64,7 @@ turns the node into the first of a cluster and keeps its data.
 - **It works without the master.** The others elect a leader, alert and accept changes. Only new nodes
   cannot join.
 - **Nodes connect directly, even behind most routers.** If a router prevents that, their traffic passes
-  through the master, encrypted end to end. `uptimed status` then shows the link as `relayed`. Such nodes
+  through the master, encrypted end to end. `wireping status` then shows the link as `relayed`. Such nodes
   lose each other when the master stops, so give a second node a public address: `-public HOST` when it
   joins, and UDP 51820 open.
 - **An alert can repeat on Slack**, if the leader dies after sending and before recording it. PagerDuty
@@ -81,7 +81,7 @@ turns the node into the first of a cluster and keeps its data.
 
 ## How WireGuard is contained
 
-It runs inside the program, in a process of its own (`uptimed-net`) that has no privileges, cannot read
+It runs inside the program, in a process of its own (`wireping-net`) that has no privileges, cannot read
 the main process's data, start programs or open connections, and may use 64 MB. Inside the network only
 port 7443 exists, and every connection there needs a node certificate as well. The plan lists each
 protection, and the tests below try to break them.

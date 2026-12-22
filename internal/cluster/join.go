@@ -19,9 +19,9 @@ import (
 	"strings"
 	"time"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/pki"
+	"wireping/internal/state"
 )
 
 const (
@@ -50,7 +50,7 @@ type joinReply struct {
 // Token creates a one-time token and the command to use it with.
 func (n *Node) Token(ctx context.Context) (string, error) {
 	if n.opt.Network == nil {
-		return "", errors.New("this is a single node, turn it into a cluster first: uptimed mode cluster")
+		return "", errors.New("this is a single node, turn it into a cluster first: wireping mode cluster")
 	}
 	token, hash, err := pki.NewToken(n.id.CA)
 	if err != nil {
@@ -70,7 +70,7 @@ func (n *Node) Token(ctx context.Context) (string, error) {
 	if gateway == "" {
 		return "", errors.New("no node accepts new nodes, because none was set up with -public")
 	}
-	return "uptimed join https://" + strings.TrimSuffix(gateway, ":443") + " " + token, nil
+	return "wireping join https://" + strings.TrimSuffix(gateway, ":443") + " " + token, nil
 }
 
 // gateway is the only part that strangers on the internet can reach. It does

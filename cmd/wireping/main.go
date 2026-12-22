@@ -1,4 +1,4 @@
-// Command uptimed checks sites and certificates and alerts when they fail. Any
+// Command wireping checks sites and certificates and alerts when they fail. Any
 // number of nodes can work together as one.
 package main
 
@@ -19,13 +19,13 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"uptimed/internal/cluster"
-	"uptimed/internal/config"
-	"uptimed/internal/mesh"
-	"uptimed/internal/probe"
+	"wireping/internal/cluster"
+	"wireping/internal/config"
+	"wireping/internal/mesh"
+	"wireping/internal/probe"
 )
 
-const usage = `Usage: uptimed <command> [flags]
+const usage = `Usage: wireping <command> [flags]
 
 A single node:
   run -config FILE           run all checks and send alerts
@@ -80,7 +80,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := command(parse(os.Args[2:])); err != nil {
-		fmt.Fprintln(os.Stderr, "uptimed:", err)
+		fmt.Fprintln(os.Stderr, "wireping:", err)
 		os.Exit(1)
 	}
 }
@@ -90,11 +90,11 @@ func parse(args []string) *options {
 	f := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	f.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	f.StringVar(&o.config, "config", "", "")
-	f.StringVar(&o.data, "data", os.Getenv("UPTIMED_DATA"), "")
+	f.StringVar(&o.data, "data", os.Getenv("WIREPING_DATA"), "")
 	f.StringVar(&o.name, "name", "", "")
 	f.StringVar(&o.public, "public", "", "")
 	f.StringVar(&o.listen, "listen", ":443", "")
-	f.StringVar(&o.socket, "socket", "/run/uptimed-net/net.sock", "")
+	f.StringVar(&o.socket, "socket", "/run/wireping-net/net.sock", "")
 	f.IntVar(&o.port, "port", mesh.DefaultUDPPort, "")
 	for f.Parse(args); f.NArg() > 0; f.Parse(args) { // flags may come after other arguments
 		o.args = append(o.args, f.Arg(0))
@@ -108,8 +108,8 @@ func parse(args []string) *options {
 func (o *options) use() error {
 	if o.data == "" {
 		o.data = "data"
-		if _, err := os.Stat("/var/lib/uptimed"); err == nil {
-			o.data = "/var/lib/uptimed"
+		if _, err := os.Stat("/var/lib/wireping"); err == nil {
+			o.data = "/var/lib/wireping"
 		}
 	}
 	info, err := os.Stat(o.data)
@@ -141,7 +141,7 @@ func (o *options) where() cluster.Public {
 
 func (o *options) load() (*config.Config, []byte, error) {
 	if o.config == "" {
-		o.config = "uptimed.yaml"
+		o.config = "wireping.yaml"
 	}
 	return config.Load(o.config)
 }
@@ -191,7 +191,7 @@ func run(o *options) error {
 	} else {
 		opt.Network = mesh.Client{Socket: o.socket}
 		if yaml != nil {
-			slog.Warn("ignoring -config, because this node is in a cluster: use uptimed apply")
+			slog.Warn("ignoring -config, because this node is in a cluster: use wireping apply")
 			yaml = nil
 		}
 	}
@@ -231,7 +231,7 @@ func run(o *options) error {
 func network(o *options) error {
 	limitMemory(40)
 	if o.data == "" {
-		o.data = "/var/lib/uptimed-net"
+		o.data = "/var/lib/wireping-net"
 	}
 	ctx, stop := interrupted()
 	defer stop()
@@ -250,7 +250,7 @@ func create(o *options) error {
 	}
 	network, what := cluster.NetworkWireGuard, "a cluster with node "+o.name
 	if o.public == "" {
-		network, what = cluster.NetworkSingle, "the single node "+o.name+"; for a cluster, continue with: uptimed mode cluster -public HOST"
+		network, what = cluster.NetworkSingle, "the single node "+o.name+"; for a cluster, continue with: wireping mode cluster -public HOST"
 	}
 	if err := o.use(); err != nil {
 		return err
@@ -264,7 +264,7 @@ func create(o *options) error {
 
 func join(o *options) error {
 	if len(o.args) != 2 {
-		return errors.New("join needs the address and token that uptimed token shows")
+		return errors.New("join needs the address and token that wireping token shows")
 	}
 	if o.name == "" {
 		o.name = hostname()
@@ -313,7 +313,7 @@ func apply(o *options) error {
 func node(o *options) error {
 	paths := map[string]string{"remove": "/remove", "rotate-key": "/rotate"}
 	if len(o.args) != 2 || paths[o.args[0]] == "" {
-		return errors.New("use: uptimed node remove NAME, or uptimed node rotate-key NAME")
+		return errors.New("use: wireping node remove NAME, or wireping node rotate-key NAME")
 	}
 	if err := o.use(); err != nil {
 		return err
@@ -331,7 +331,7 @@ func node(o *options) error {
 
 func mode(o *options) error {
 	if len(o.args) != 1 || o.args[0] != "cluster" || o.public == "" {
-		return errors.New("use: uptimed mode cluster -public HOST")
+		return errors.New("use: wireping mode cluster -public HOST")
 	}
 	if err := o.use(); err != nil {
 		return err
@@ -342,7 +342,7 @@ func mode(o *options) error {
 	if err := cluster.Call(o.data, "/public", o.where(), nil); err != nil {
 		return err
 	}
-	fmt.Println("this node is now a cluster of one and restarts; add nodes with uptimed token")
+	fmt.Println("this node is now a cluster of one and restarts; add nodes with wireping token")
 	return nil
 }
 

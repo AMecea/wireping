@@ -7,8 +7,8 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
+	"wireping/internal/pki"
+	"wireping/internal/state"
 )
 
 // fsm connects the replicated log to the state. Everything raft writes to disk

@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"uptimed/internal/config"
+	"wireping/internal/config"
 )
 
 func (p *Prober) http(ctx context.Context, r *Result, seen *seenCert) error {

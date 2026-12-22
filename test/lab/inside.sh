@@ -15,7 +15,7 @@ fail() {
 	done
 	grep GOT /world.log || true
 	if [ -d /out ]; then # what every node was doing
-		pkill -QUIT -x uptimed
+		pkill -QUIT -x wireping
 		sleep 1
 		for n in master two three; do cp "/m/$n/log" "/out/$n.log"; done
 	fi
@@ -75,14 +75,14 @@ for n in master two three; do
 done
 on() { n=$1; shift; ip netns exec "$n" "$@"; }
 as() { on "$1" su -s /bin/sh "$2" -c "exec $3"; }
-start_net() { as "$1" net "uptimed net -data /m/$1/net -socket /m/$1/run/s" >> "/m/$1/log" 2>&1 & }
-start_app() { as "$1" app "env SSL_CERT_FILE=/lab.pem uptimed run -data /m/$1/app -socket /m/$1/run/s" >> "/m/$1/log" 2>&1 & }
+start_net() { as "$1" net "wireping net -data /m/$1/net -socket /m/$1/run/s" >> "/m/$1/log" 2>&1 & }
+start_app() { as "$1" app "env SSL_CERT_FILE=/lab.pem wireping run -data /m/$1/app -socket /m/$1/run/s" >> "/m/$1/log" 2>&1 & }
 stop() { # name, signal
 	pkill "-$2" -f "data /m/$1/" || true
 	while pgrep -f "data /m/$1/" >/dev/null; do sleep 0.1; done
 }
 up() { start_net "$1"; start_app "$1"; }
-cli() { n=$1; shift; on "$n" uptimed "$@" -data "/m/$n/app"; }
+cli() { n=$1; shift; on "$n" wireping "$@" -data "/m/$n/app"; }
 on world server /lab.pem > /world.log 2>&1 &
 sysctl -qw net.ipv4.ip_unprivileged_port_start=0
 on master sysctl -qw net.ipv4.ip_unprivileged_port_start=0
@@ -175,6 +175,6 @@ fi
 echo
 cli two status
 echo
-echo "peak memory of two in kB:" $(for p in $(pgrep -x uptimed); do tr '\0' ' ' < /proc/$p/cmdline | grep -q /m/two/ && awk '/VmHWM/{print $2}' /proc/$p/status; done)
+echo "peak memory of two in kB:" $(for p in $(pgrep -x wireping); do tr '\0' ' ' < /proc/$p/cmdline | grep -q /m/two/ && awk '/VmHWM/{print $2}' /proc/$p/status; done)
 grep GOT /world.log
 grep -hE 'WARN|ERROR' /m/*/log | sed -E 's/^[0-9/]+ [0-9:]+ //' | cut -c1-140 | sort | uniq -c | sort -rn | head -8

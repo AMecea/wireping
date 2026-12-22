@@ -17,8 +17,8 @@ import (
 
 	"encoding/json"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/state"
 )
 
 // hub is a network whose links can be cut. A cut link swallows data without an

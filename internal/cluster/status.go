@@ -9,9 +9,9 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/config"
-	"uptimed/internal/state"
-	"uptimed/internal/store"
+	"wireping/internal/config"
+	"wireping/internal/state"
+	"wireping/internal/store"
 )
 
 // Health is what the leader knows about a node.

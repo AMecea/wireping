@@ -13,9 +13,9 @@ import (
 	"regexp"
 	"time"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/pki"
+	"wireping/internal/state"
 )
 
 const (

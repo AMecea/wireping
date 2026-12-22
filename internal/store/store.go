@@ -11,7 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"uptimed/internal/probe"
+	"wireping/internal/probe"
 )
 
 const (
@@ -43,7 +43,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "uptimed.db")+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "wireping.db")+
 		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, err

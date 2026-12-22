@@ -8,10 +8,10 @@ set -eu
 mode=${1:-direct}
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
-image=uptimed-lab-$mode
+image=wireping-lab-$mode
 trap 'rm -rf "$tmp"; docker image rm "$image" >/dev/null 2>&1 || true' EXIT
 arch=$(docker version -f '{{.Server.Arch}}')
-for c in ../../cmd/uptimed ./server; do
+for c in ../../cmd/wireping ./server; do
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$tmp/$(basename "$c")" "$c"
 done
 cp Dockerfile inside.sh "$tmp/"

@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"uptimed/internal/config"
+	"wireping/internal/config"
 )
 
 var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}

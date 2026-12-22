@@ -1,0 +1,9 @@
+# Starts the node as soon as "wireping init" or "wireping join" has set it up.
+[Unit]
+Description=Start WirePing once this machine is a node
+
+[Path]
+PathExists=/var/lib/wireping/identity.json
+
+[Install]
+WantedBy=multi-user.target

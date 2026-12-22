@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/state"
 )
 
 const (

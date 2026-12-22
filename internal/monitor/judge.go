@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/notify"
-	"uptimed/internal/probe"
-	"uptimed/internal/state"
+	"wireping/internal/config"
+	"wireping/internal/notify"
+	"wireping/internal/probe"
+	"wireping/internal/state"
 )
 
 const (

@@ -1,4 +1,4 @@
-# Copy to uptimed.yaml, which git ignores.
+# Copy to wireping.yaml, which git ignores.
 # ${env:NAME} and ${file:/path} work in secrets and destinations.
 # ${secret:name} works in check headers, body, login and certificates.
 node: master                         # these two are only for a single node

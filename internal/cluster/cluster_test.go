@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/notify"
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/notify"
+	"wireping/internal/pki"
+	"wireping/internal/state"
 )
 
 func message(title string) notify.Message {

@@ -16,10 +16,10 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/config"
-	"uptimed/internal/monitor"
-	"uptimed/internal/notify"
-	"uptimed/internal/state"
+	"wireping/internal/config"
+	"wireping/internal/monitor"
+	"wireping/internal/notify"
+	"wireping/internal/state"
 )
 
 const changeTimeout = 10 * time.Second

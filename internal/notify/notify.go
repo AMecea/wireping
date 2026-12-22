@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/state"
+	"wireping/internal/config"
+	"wireping/internal/state"
 )
 
 // Message is what a notification says, independent of where it goes.
@@ -229,7 +229,7 @@ func slackBody(m *Message) any {
 }
 
 func pagerDutyBody(m *Message, key string) any {
-	event := map[string]any{"routing_key": key, "event_action": "trigger", "dedup_key": "uptimed-" + m.IncidentID}
+	event := map[string]any{"routing_key": key, "event_action": "trigger", "dedup_key": "wireping-" + m.IncidentID}
 	if m.Resolved {
 		event["event_action"] = "resolve"
 		return event

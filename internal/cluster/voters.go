@@ -9,7 +9,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/state"
+	"wireping/internal/state"
 )
 
 // server is a member as raft sees it.

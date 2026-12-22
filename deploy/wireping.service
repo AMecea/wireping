@@ -1,18 +1,18 @@
 [Unit]
-Description=Uptimed
-Wants=network-online.target uptimed-net.service
-After=network-online.target uptimed-net.service
-ConditionPathExists=/var/lib/uptimed/identity.json
+Description=WirePing
+Wants=network-online.target wireping-net.service
+After=network-online.target wireping-net.service
+ConditionPathExists=/var/lib/wireping/identity.json
 
 [Service]
-User=uptimed
-Group=uptimed
-SupplementaryGroups=uptimed-net
-ExecStart=/usr/local/bin/uptimed run -data /var/lib/uptimed -socket /run/uptimed-net/net.sock
+User=wireping
+Group=wireping
+SupplementaryGroups=wireping-net
+ExecStart=/usr/local/bin/wireping run -data /var/lib/wireping -socket /run/wireping-net/net.sock
 Restart=always
 RestartSec=2
 TimeoutStopSec=30
-StateDirectory=uptimed
+StateDirectory=wireping
 StateDirectoryMode=0700
 UMask=0077
 
@@ -28,9 +28,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectProc=invisible
 ProcSubset=pid
-InaccessiblePaths=-/var/lib/uptimed-net
+InaccessiblePaths=-/var/lib/wireping-net
 NoExecPaths=/
-ExecPaths=/usr/local/bin/uptimed
+ExecPaths=/usr/local/bin/wireping
 MemoryDenyWriteExecute=yes
 
 # Checks must never read the cloud's metadata service.

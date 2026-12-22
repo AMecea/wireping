@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/probe"
-	"uptimed/internal/store"
+	"wireping/internal/config"
+	"wireping/internal/probe"
+	"wireping/internal/store"
 )
 
 // Kinds of incident. A check can have one open incident of each.

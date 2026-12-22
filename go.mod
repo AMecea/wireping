@@ -1,4 +1,4 @@
-module uptimed
+module wireping
 
 go 1.26.5
 

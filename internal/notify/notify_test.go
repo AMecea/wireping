@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/state"
+	"wireping/internal/config"
+	"wireping/internal/state"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -121,7 +121,7 @@ func TestMessages(t *testing.T) {
 		Payload    struct{ Summary, Source, Severity string }
 	}
 	json.Unmarshal(b, &pd)
-	if pd.RoutingKey != "key" || pd.Action != "trigger" || pd.Dedup != "uptimed-i1" || pd.Payload.Severity != "critical" || pd.Payload.Source != "master" {
+	if pd.RoutingKey != "key" || pd.Action != "trigger" || pd.Dedup != "wireping-i1" || pd.Payload.Severity != "critical" || pd.Payload.Source != "master" {
 		t.Errorf("pagerduty event: %+v", pd)
 	}
 	if n := len(pd.Payload.Summary); n == 0 || n > 1024 {

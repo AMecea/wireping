@@ -179,14 +179,14 @@ nav{display:flex;gap:4px 22px;padding-top:18px}nav a{color:inherit;font-weight:6
 <div><h3>Remove</h3><ol class="steps"><li>Click Remove, or run the command on any node.</li><li>The cluster agrees on the new member list.</li><li>The node's certificate and tunnel key are refused from then on.</li><li>Its checks move to the remaining nodes.</li></ol></div>
 </div>
 <pre><code># a cluster
-uptimed init  -name master -public status.example.com
-uptimed token                 # prints the command for one new node
-uptimed join  https://status.example.com &lt;token&gt; -name node-2
-uptimed node  remove node-2
+wireping init  -name master -public status.example.com
+wireping token                 # prints the command for one new node
+wireping join  https://status.example.com &lt;token&gt; -name node-2
+wireping node  remove node-2
 
 # one node only
-uptimed init  -name master
-uptimed mode  cluster -public status.example.com   # later, when you want to add nodes</code></pre>
+wireping init  -name master
+wireping mode  cluster -public status.example.com   # later, when you want to add nodes</code></pre>
 <div class="cols" style="margin-top:24px">
 <div><h3>Single-node mode</h3><p>Everything works on one machine: checks, alerts, graphs, users and organizations. WireGuard is not started.</p></div>
 <div><h3>What one node cannot do</h3><p>Nothing takes over if it stops, and a network problem at that node looks like an outage. To reduce false alarms, it retries three times instead of once before alerting.</p></div>

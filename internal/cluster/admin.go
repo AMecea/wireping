@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"uptimed/internal/state"
+	"wireping/internal/state"
 )
 
 const adminSocket = "admin.sock"
@@ -60,7 +60,7 @@ func Call(dir, path string, in, out any) error {
 	res, err := client.Post("http://node"+path, "application/json", bytes.NewReader(b))
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return fmt.Errorf("uptimed is not running on %s (%w)", dir, opErr.Err)
+		return fmt.Errorf("WirePing is not running on %s (%w)", dir, opErr.Err)
 	} else if err != nil {
 		return err
 	}

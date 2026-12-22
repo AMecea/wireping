@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/state"
+	"wireping/internal/config"
+	"wireping/internal/state"
 )
 
 // queue gives the notifier access to the messages in the shared state.

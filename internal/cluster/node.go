@@ -24,12 +24,12 @@ import (
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 
-	"uptimed/internal/config"
-	"uptimed/internal/monitor"
-	"uptimed/internal/notify"
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
-	"uptimed/internal/store"
+	"wireping/internal/config"
+	"wireping/internal/monitor"
+	"wireping/internal/notify"
+	"wireping/internal/pki"
+	"wireping/internal/state"
+	"wireping/internal/store"
 )
 
 // Timing can be shortened for tests.
@@ -128,7 +128,7 @@ func Open(opt Options) (*Node, error) {
 	}
 	if err := syscall.Flock(int(n.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		n.lock.Close()
-		return nil, fmt.Errorf("another uptimed is already using %s", opt.Dir)
+		return nil, fmt.Errorf("another WirePing is already using %s", opt.Dir)
 	}
 	if err := n.open(); err != nil {
 		n.close()

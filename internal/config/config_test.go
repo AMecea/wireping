@@ -94,7 +94,7 @@ func TestExampleFile(t *testing.T) {
 	t.Setenv("API_TOKEN", "t")
 	t.Setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/x")
 	t.Setenv("PAGERDUTY_ROUTING_KEY", "k")
-	if _, _, err := Load("../../uptimed.example.yaml"); err != nil {
+	if _, _, err := Load("../../wireping.example.yaml"); err != nil {
 		t.Error(err)
 	}
 }

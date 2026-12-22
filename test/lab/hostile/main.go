@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"uptimed/internal/mesh"
+	"wireping/internal/mesh"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func main() {
 		}
 	}
 	gateway := os.Getenv("GATEWAY")
-	state := "/var/lib/uptimed-net"
+	state := "/var/lib/wireping-net"
 	report := func(name string, err error) {
 		if err == nil {
 			fmt.Println("WORKED", name)
@@ -117,13 +117,13 @@ func main() {
 	}())
 	report("needed: its own files", write(state+"/x"))
 
-	report("read the main process's identity", read("/var/lib/uptimed/identity.json"))
+	report("read the main process's identity", read("/var/lib/wireping/identity.json"))
 	report("read password hashes", read("/etc/shadow"))
 	report("read a home directory", read("/home/admin/secret"))
 	report("write to /etc", write("/etc/x"))
 	report("write to /usr/local/bin", write("/usr/local/bin/x"))
-	report("replace the program", write("/usr/local/bin/uptimed"))
-	report("write to the main process's data", write("/var/lib/uptimed/x"))
+	report("replace the program", write("/usr/local/bin/wireping"))
+	report("write to the main process's data", write("/var/lib/wireping/x"))
 	report("run a shell", exec.Command("/bin/sh", "-c", "true").Run())
 	report("run a program it wrote", func() error {
 		self, err := os.ReadFile("/proc/self/exe")
@@ -140,7 +140,7 @@ func main() {
 		if err != nil {
 			return err
 		}
-		self, err := os.ReadFile("/usr/local/bin/uptimed")
+		self, err := os.ReadFile("/usr/local/bin/wireping")
 		if err != nil {
 			return err
 		}
@@ -159,7 +159,7 @@ func main() {
 	report("open TCP to the local network without connect", fastOpen(gateway))
 	report("send to the metadata service", send("169.254.169.254"))
 	report("connect to the system bus", dial("unix", "/run/dbus/system_bus_socket"))
-	report("connect to the main process", dial("unix", "/var/lib/uptimed/admin.sock"))
+	report("connect to the main process", dial("unix", "/var/lib/wireping/admin.sock"))
 	report("listen on another UDP port", bind(unix.SOCK_DGRAM, 5353))
 	report("listen on a TCP port", bind(unix.SOCK_STREAM, 9999))
 	report("open a raw socket", try(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_ICMP))

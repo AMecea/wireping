@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"uptimed/internal/config"
-	"uptimed/internal/notify"
-	"uptimed/internal/probe"
-	"uptimed/internal/state"
-	"uptimed/internal/store"
+	"wireping/internal/config"
+	"wireping/internal/notify"
+	"wireping/internal/probe"
+	"wireping/internal/state"
+	"wireping/internal/store"
 )
 
 func load(t *testing.T, checks string) *config.Config {

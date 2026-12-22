@@ -16,9 +16,9 @@ import (
 
 	"github.com/hashicorp/raft"
 
-	"uptimed/internal/mesh"
-	"uptimed/internal/pki"
-	"uptimed/internal/state"
+	"wireping/internal/mesh"
+	"wireping/internal/pki"
+	"wireping/internal/state"
 )
 
 // Network is the private network between the nodes, normally a mesh.Client.
