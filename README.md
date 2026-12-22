@@ -1,15 +1,61 @@
 # WirePing
 
-Uptime and certificate monitoring with Slack and PagerDuty alerts, on one machine or on several that
-watch together. The full design is in `docs/plan/index.html`.
+Uptime and certificate monitoring, on one machine or on several that watch together. The nodes vote
+before anyone is alerted, so one node's bad connection does not wake you up, and the others carry on when
+a node stops.
 
-**Built so far: phases 1 and 2**, which are the checks and the cluster over WireGuard, both used from
-the command line. Users, Google sign-in and the dashboard are later phases.
+![Output of wireping status: four nodes, five checks, two open alerts](docs/images/status.png)
 
-## A cluster
+*Real output from the test lab: four nodes on a simulated internet, checking example targets.*
+
+- **Checks:** websites and APIs, TCP ports and TLS certificates. A check can require a status, headers,
+  text, JSON values and a maximum response time.
+- **Alerts:** Slack and PagerDuty, chosen for each check or by tag.
+- **No other services:** one program per node, with no database server and no message queue.
+- **Its own private network:** nodes connect over built-in WireGuard. Only the first needs open ports.
+- **Several organizations:** each has its own checks, secrets and alert destinations.
+
+**What works today** are the checks, the alerts and the cluster, all used from the command line. Users,
+Google sign-in and the web dashboard do not exist yet. The full design is in `docs/plan/index.html`, and
+the dashboard shown there is a mock-up.
+
+## How nodes vote
+
+```mermaid
+flowchart LR
+    one["Node one"] -->|down| leader
+    two["Node two"] -->|down| leader
+    three["Node three"] -->|up| leader
+    leader{"Leader:<br/>2 of 3 say down"} --> slack["Slack"]
+    leader --> pagerduty["PagerDuty"]
+```
+
+1. Every node runs every check and repeats a failed one before it counts as down.
+2. The nodes report what they see to a leader, which they elect themselves.
+3. An incident opens when more than half of the reporting nodes see the problem, and closes when more
+   than half see that it is over.
+4. A majority saves that decision before the leader sends the alert. If the leader stops, the others
+   elect a new one, which sends what is still missing.
+
+An expiring certificate needs only one node to see it.
+
+Saving changes and electing a leader takes more than half of the *voters*. The cluster picks them itself:
+
+| Nodes | Voters | Can lose |
+|---|---|---|
+| 1 or 2 | 1 | none |
+| 3 or 4 | 3 | 1 |
+| 5 or more | 5 | 2 |
+
+The other nodes are on standby. They check and report like the rest, and one of them replaces a voter
+that has been gone for 10 minutes.
+
+## Run a cluster
 
 You need three Linux machines with systemd. Only the first, the master, must be reachable from the
 internet: open **TCP 443** and **UDP 51820** on it. The others need no open port at all.
+
+With Go installed, build the archives from this repository:
 
 ```sh
 ./scripts/build.sh                        # runs all checks, then builds dist/*.tar.gz
@@ -35,12 +81,10 @@ wireping node remove two
 wireping node rotate-key two               # happens by itself every 90 days
 ```
 
-`${env:...}` and `${file:...}` in the configuration are filled in on the machine where you run `apply`.
-
 **Update** one node at a time: run `install.sh` from the new archive, and wait until `wireping status`
 shows the node online before you go on.
 
-## A single node
+## Run a single node
 
 ```sh
 cp wireping.example.yaml wireping.yaml     # then edit it
@@ -56,11 +100,41 @@ As a service on a server: `install.sh`, `wireping init -name master` without `-p
 `wireping apply -config wireping.yaml`. WireGuard is not started. Later,
 `wireping mode cluster -public HOST` turns the node into the first of a cluster and keeps its data.
 
+## Configuration
+
+```yaml
+organizations:
+  - id: acme
+    name: Acme Retail
+    secrets:
+      api_token: ${env:API_TOKEN}
+    destinations:
+      - { name: ops, type: slack, url: "${env:SLACK_WEBHOOK_URL}" }
+      - { name: oncall, type: pagerduty, routing_key: "${env:PAGERDUTY_ROUTING_KEY}" }
+    alerts: [ops, oncall]              # default for every check
+    checks:
+      - name: Public API
+        url: https://api.example.com/health
+        interval: 30s
+        request:
+          headers: { Authorization: "Bearer ${secret:api_token}" }
+        expect:
+          status: [200]
+          json: { database.status: ok }
+          max_response_time: 800ms     # slower three times in a row: warning to Slack
+      - { name: Website, url: https://www.example.com, tags: [team:web] }
+      - { name: Database port, type: tcp, address: "db.example.com:5432" }
+      - { name: Mail certificate, type: tls, address: "mail.example.com:465" }
+```
+
+`${env:...}` and `${file:...}` are filled in on the machine where you run `apply`, or `run` on a single
+node. [wireping.example.yaml](wireping.example.yaml) shows the other settings, such as routing alerts by
+tag, pausing a tag, logins and client certificates.
+
 ## What to expect from a cluster
 
-- **It needs a majority.** Three nodes survive the loss of one, two nodes survive none. Without a
-  majority, nodes keep checking but send no alerts and accept no changes. There is no command yet to
-  recover from a permanent loss of the majority.
+- **It needs a majority.** Without one, nodes keep checking but send no alerts and accept no changes.
+  There is no command yet to recover from a permanent loss of the majority.
 - **It works without the master.** The others elect a leader, alert and accept changes. Only new nodes
   cannot join.
 - **Nodes connect directly, even behind most routers.** If a router prevents that, their traffic passes
