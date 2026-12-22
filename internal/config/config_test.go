@@ -119,12 +119,107 @@ func TestRejected(t *testing.T) {
 		"over limit":          {org("    limits: {checks: 1}\n    checks: [{name: a, url: http://x.com}, {name: b, url: http://x.com}]\n"), "exceed the limit"},
 		"duplicate check":     {org("    checks: [{name: a b, url: http://x.com}, {name: A-B, url: http://x.com}]\n"), "duplicate id"},
 		"duplicate org":       {"organizations: [{id: a}, {id: a}]", "duplicate id"},
+		"ping a port":         {check("type: icmp, address: 'x.com:80'"), "without a port"},
+		"ping a url":          {check("type: icmp, url: 'http://x.com'"), "use address, not url"},
+		"ping nothing":        {check("type: icmp"), "address must be"},
+		"ping with payload":   {check("type: icmp, address: x.com, send: hi"), "only for tcp and udp"},
+		"http with reply":     {check("url: http://x.com, expect: {reply_contains: hi}"), "only for tcp and udp"},
+		"udp without port":    {check("type: udp, address: x.com, send: hi, expect: {reply_contains: ho}"), "host:port"},
+		"udp only":            {check("type: udp, address: 'x.com:53'"), "UDP has no connection"},
+		"udp without reply":   {check("type: udp, address: 'x.com:53', send: hi"), "UDP has no connection"},
+		"udp without payload": {check("type: udp, address: 'x.com:53', expect: {reply_contains: hi}"), "UDP has no connection"},
+		"tcp without reply":   {check("type: tcp, address: 'x.com:53', send: hi"), "proves no more than the connection"},
+		"text and hex":        {check("type: tcp, address: 'x.com:53', send: hi, send_hex: 00, expect: {reply_contains: ho}"), "not both"},
+		"large payload":       {check("type: udp, address: 'x.com:53', send: " + strings.Repeat("x", 1025) + ", expect: {reply_contains: ho}"), "at most 1024 bytes"},
+		"large hex payload":   {check("type: udp, address: 'x.com:53', send_hex: '" + strings.Repeat("00", 1025) + "', expect: {reply_contains: ho}"), "at most 1024 bytes"},
+		"secret in reply":     {check("type: udp, address: 'x.com:53', send: hi, expect: {reply_contains: '${secret:x}'}"), "alerts show it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse([]byte(tc.yaml)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("got %v, want an error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestPayloads(t *testing.T) {
+	for given, want := range map[string]string{
+		`send: "PING\r\n"`:               "PING\r\n",
+		`send: "a${secret:s}\0"`:         "as3cret\x00",
+		`send_hex: "00 ff\n 1B"`:         "\x00\xff\x1b",
+		`send_hex: 0010`:                 "\x00\x10", // YAML alone would read a number
+		`send_hex: "ff${secret:digits}"`: "\xff\x0a",
+	} {
+		in := `organizations: [{id: a, secrets: {s: s3cret, digits: "0a"}, checks: [{name: x, type: udp, address: "[2001:db8::1]:53", ` + given + `, expect: {reply_contains_hex: "81 80"}}]}]`
+		resolved, err := resolve([]byte(in)) // what the other nodes get
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := Parse(resolved)
+		if err != nil {
+			t.Errorf("%s: %v", given, err)
+			continue
+		}
+		if k := c.Organizations[0].Checks[0]; string(k.Payload) != want || string(k.Expect.Reply) != "\x81\x80" {
+			t.Errorf("%s became %q, reply %q", given, k.Payload, k.Expect.Reply)
+		}
+	}
+	for _, given := range []string{`send_hex: "${secret:s}"`, `send: "${secret:s}", send_hex: "${secret:s}"`, `send: "${secret:s}${secret:long}"`} {
+		_, err := Parse([]byte(`organizations: [{id: a, secrets: {s: hidden, long: ` + strings.Repeat("hidden", 200) + `}, checks: [{name: x, type: tcp, address: "x:1", ` + given + `, expect: {reply_contains: x}}]}]`))
+		if err == nil || strings.Contains(err.Error(), "hidden") || strings.Contains(err.Error(), "'h'") {
+			t.Errorf("%s: %v", given, err)
+		}
+	}
+}
+
+func TestPingAddresses(t *testing.T) {
+	for _, a := range []string{"example.com", "192.0.2.1", "2001:db8::1"} {
+		if _, err := Parse([]byte("organizations: [{id: a, checks: [{name: x, type: icmp, address: '" + a + "'}]}]")); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// During an update, nodes with different versions vote on the same checks. Their
+// votes count only if they agree on the revision.
+func TestRevisionIsTheSameOnOlderVersions(t *testing.T) {
+	c, err := Parse([]byte(strings.ReplaceAll(example, "${env:TEST_API_TOKEN}", "s3cret") +
+		"      - { name: Port, type: tcp, address: \"db.example.com:5432\" }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"41c20afe266d518c", "dbc033e8f9eec9f5", "f22b663947b418ce"} { // from the version before icmp and udp
+		if k := c.Organizations[0].Checks[i]; k.Rev != want {
+			t.Errorf("%s has revision %s, want %s", k.ID, k.Rev, want)
+		}
+	}
+	if c.Needs() != 0 {
+		t.Error("older nodes would be asked to update for nothing")
+	}
+}
+
+func TestNewChecksHaveRevisionsAndNeedUpdatedNodes(t *testing.T) {
+	seen := map[string]string{}
+	for _, check := range []string{
+		"type: icmp, address: x.com",
+		"type: tcp, address: 'x.com:1', expect: {reply_contains: a}",
+		"type: tcp, address: 'x.com:1', expect: {reply_contains: b}",
+		"type: tcp, address: 'x.com:1', send: a, expect: {reply_contains: b}",
+		"type: udp, address: 'x.com:1', send_hex: fe, expect: {reply_contains: b}",
+		"type: udp, address: 'x.com:1', send_hex: ff, expect: {reply_contains: b}", // not valid text either
+	} {
+		c, err := Parse([]byte("organizations: [{id: a, checks: [{name: x, " + check + "}]}]"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev := c.Organizations[0].Checks[0].Rev
+		if seen[rev] != "" {
+			t.Errorf("%q and %q have the same revision", check, seen[rev])
+		}
+		seen[rev] = check
+		if c.Needs() != Format {
+			t.Errorf("%q would be sent to nodes that cannot read it", check)
+		}
 	}
 }
 

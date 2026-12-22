@@ -89,12 +89,17 @@ func TestResultsAndRetention(t *testing.T) {
 	if got.Runs != 9 || got.Good != 8 || got.Failure != "down" || got.Median < 190*time.Millisecond || got.Median > 210*time.Millisecond || got.CertExpires.IsZero() {
 		t.Errorf("summary %+v", got)
 	}
+	now = now.Add(time.Second)
+	add(0, probe.Unable)
+	if u, _ := s.Summary("acme", "shop", now.Add(-24*time.Hour)); u.Runs != 9 || u.Good != 8 || u.Failure != "unable" || u.Error == "" {
+		t.Errorf("a problem of this machine must be shown but not count as downtime: %+v", u)
+	}
 	if err := s.Prune(now); err != nil {
 		t.Fatal(err)
 	}
 	var results, hours int
 	s.db.QueryRow(`SELECT (SELECT count(*) FROM results), (SELECT count(DISTINCT hour) FROM hourly)`).Scan(&results, &hours)
-	if results != 9 || hours < 2 || hours > 3 { // 8 days old: only its summary is kept
+	if results != 10 || hours < 2 || hours > 3 { // 8 days old: only its summary is kept
 		t.Errorf("after pruning: %d results, %d hours", results, hours)
 	}
 }

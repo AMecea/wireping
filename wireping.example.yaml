@@ -1,6 +1,6 @@
 # Copy to wireping.yaml, which git ignores.
 # ${env:NAME} and ${file:/path} work in secrets and destinations.
-# ${secret:name} works in check headers, body, login and certificates.
+# ${secret:name} works in check headers, body, send, login and certificates.
 node: master                         # these two are only for a single node
 data_dir: data
 
@@ -57,3 +57,20 @@ organizations:
       - { name: Website, url: https://www.example.com, tags: [prod, team:web] }
       - { name: Database port, type: tcp, address: "db.example.com:5432", tags: [internal] }
       - { name: Mail certificate, type: tls, address: "mail.example.com:465", tags: [internal] }
+      - { name: Router, type: icmp, address: router.example.com }   # ping; see the README if it cannot check
+
+      - name: Cache
+        type: tcp
+        address: cache.example.com:6379
+        send: "PING\r\n"             # optional, at most 1 KB; \r\n needs double quotes
+        expect:
+          reply_contains: "+PONG"    # optional without send
+          max_response_time: 200ms   # works for every type
+
+      - name: DNS resolver
+        type: udp                    # always needs something to send and a reply to expect
+        address: resolver.example.com:53
+        # binary data: asks for the address of example.com
+        send_hex: "1234 0100 0001 0000 0000 0000 07 6578616d706c65 03 636f6d 00 0001 0001"
+        expect:
+          reply_contains_hex: "1234 8180"   # the same number, and the mark of a successful answer

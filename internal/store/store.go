@@ -91,6 +91,9 @@ func (s *Store) AddResult(pk int64, r probe.Result) error {
 				return err
 			}
 		}
+		if r.Failure == probe.Unable {
+			return nil // not the target's fault, so it does not count for the uptime
+		}
 		hour := r.At.Truncate(time.Hour).Unix()
 		var blob []byte
 		err := tx.QueryRow(`SELECT times FROM hourly WHERE check_pk = ? AND hour = ?`, pk, hour).Scan(&blob)

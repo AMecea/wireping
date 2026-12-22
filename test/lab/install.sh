@@ -39,10 +39,19 @@ docker exec -i $p-1 sh -c 'umask 077; cat > /root/wireping.yaml' <<-C
 	  - id: acme
 	    allow_private: [$address/32]
 	    destinations: [{name: ops, type: slack, url: "\${env:HOOK}"}]
-	    checks: [{name: Gateway, type: tcp, address: "$address:443", interval: 10s}]
+	    checks:
+	      - {name: Gateway, type: tcp, address: "$address:443", interval: 10s}
+	      - {name: Ping, type: icmp, address: "$address", interval: 10s}
+	      - {name: Echo, type: udp, address: "$address:5353", interval: 10s, send: hello, expect: {reply_contains: hello}}
 C
+docker exec -d $p-1 perl -MIO::Socket -e '$s = IO::Socket::INET->new(Proto => "udp", LocalPort => 5353); $s->send($b) while $s->recv($b, 99)'
+on 1 'sysctl -qw net.ipv4.ping_group_range="1 0"' # what the kernel starts with
 on 1 'HOOK=https://hooks.slack.com/x wireping apply -config /root/wireping.yaml'
 until_ok "it checks, and nothing listens on port 443 yet" 60 1 'wireping status | grep -qE "acme/gateway +ALERT"'
+until_ok "UDP works in the service's sandbox" 30 1 'wireping status | grep -qE "acme/echo +up"'
+until_ok "without permission to ping, that is no outage" 30 1 'wireping status | grep -qE "acme/ping +cannot check +- .*ping_group_range"'
+on 1 'sysctl -qw net.ipv4.ping_group_range="0 2147483647"'
+until_ok "with permission, ping needs no other right" 30 1 'wireping status | grep -qE "acme/ping +up +100"'
 on 1 "wireping mode cluster -public $address"
 until_ok "it became a cluster and kept its data" 30 1 'wireping status | grep -qE "acme/gateway +up"'
 command=$(on 1 'wireping token' | grep -o 'wireping join.*')

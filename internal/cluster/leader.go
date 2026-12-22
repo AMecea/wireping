@@ -33,6 +33,7 @@ type report struct {
 	Votes   []monitor.Vote `json:",omitempty"`
 	Applied uint64
 	Version string
+	Format  int `json:",omitempty"` // of the configuration, 0 in versions that do not report it
 }
 
 type reportReply struct{ Need bool } // the leader does not have these votes yet
@@ -88,7 +89,7 @@ func (n *Node) report(ctx context.Context) {
 	for {
 		_, id := n.raft.LeaderWithID()
 		if id != "" {
-			r := report{Seq: n.seq, Applied: n.raft.AppliedIndex(), Version: n.opt.Version, Full: full}
+			r := report{Seq: n.seq, Applied: n.raft.AppliedIndex(), Version: n.opt.Version, Format: config.Format, Full: full}
 			if full {
 				r.Votes = n.sched.Votes()
 			}
@@ -357,8 +358,11 @@ func (n *Node) prepare(ctx context.Context, c *state.Command) error {
 	severity := "warning"
 	switch c.Op {
 	case state.OpConfig:
-		_, err := config.Parse(c.Config)
-		return err
+		cfg, err := config.Parse(c.Config)
+		if err != nil {
+			return err
+		}
+		return n.everyoneReads(cfg)
 	case state.OpJoin:
 		title = "Node " + c.Node.Name + " joined the cluster"
 	case state.OpNode:
@@ -384,6 +388,25 @@ func (n *Node) prepare(ctx context.Context, c *state.Command) error {
 	c.Notes = append([]state.Note(nil), c.Notes...)
 	if title != "" {
 		c.Notes = n.notes(n.config(), "node/"+crand.Text(), "", notify.Message{Severity: severity, Title: title})
+	}
+	return nil
+}
+
+// everyoneReads protects nodes of an older version. They would refuse the
+// configuration, and a leader among them would stop alerting. Nodes that are
+// offline must not block a change, so they are not asked.
+func (n *Node) everyoneReads(cfg *config.Config) error {
+	if cfg.Needs() == 0 {
+		return nil
+	}
+	live, ready := n.live(time.Now())
+	if !ready {
+		return retryable{errNewLeader}
+	}
+	for _, m := range state.SortNodes(n.members()) {
+		if r, ok := live[m.ID]; ok && r.Format < cfg.Needs() {
+			return fmt.Errorf("node %s runs version %s, which does not know icmp, udp and send yet: update it first", m.Name, r.Version)
+		}
 	}
 	return nil
 }

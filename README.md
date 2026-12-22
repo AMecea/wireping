@@ -11,8 +11,8 @@ a node stops.
 
 *Real output from the test lab: four nodes on a simulated internet, checking example targets.*
 
-- **Checks:** websites and APIs, TCP ports and TLS certificates. A check can require a status, headers,
-  text, JSON values and a maximum response time.
+- **Checks:** websites and APIs, TCP and UDP services, TLS certificates and ping. A check can require a
+  status, headers, text, JSON values, a reply and a maximum response time.
 - **Alerts:** Slack and PagerDuty, chosen for each check or by tag.
 - **No other services:** one program per node, with no database server and no message queue.
 - **Its own private network:** nodes connect over built-in WireGuard. Only the first needs open ports.
@@ -86,7 +86,10 @@ wireping node rotate-key two               # happens by itself every 90 days
 ```
 
 **Update** one node at a time: run `install.sh` from the new archive, and wait until `wireping status`
-shows the node online before you go on.
+shows the node online before you go on. Add checks with a type or setting that is new in a version only
+after all nodes have it: until then the configuration is refused. A node that was offline at that moment
+and comes back with the older version cannot read it. It then runs no checks, and sends no alerts if it
+becomes the leader, so update it right away.
 
 ## Run a single node
 
@@ -194,11 +197,39 @@ organizations:
       - { name: Website, url: https://www.example.com, tags: [team:web] }
       - { name: Database port, type: tcp, address: "db.example.com:5432" }
       - { name: Mail certificate, type: tls, address: "mail.example.com:465" }
+      - { name: Router, type: icmp, address: router.example.com }
+      - name: Cache
+        type: tcp                      # or udp
+        address: cache.example.com:6379
+        send: "PING\r\n"               # \r\n needs double quotes
+        expect: { reply_contains: "+PONG" }
 ```
 
 `${env:...}` and `${file:...}` are filled in on the machine where you run `apply`, or `run` on a single
 node. [wireping.example.yaml](wireping.example.yaml) shows the other settings, such as routing alerts by
 tag, pausing a tag, logins and client certificates.
+
+### Ping, TCP and UDP
+
+- **`icmp`** sends one ping over IPv4 or IPv6, and the retries make up for a lost packet.
+- **`tcp`** only connects, unless `reply_contains` is set. Then it also waits for that text, after sending
+  `send` if there is one.
+- **`udp`** needs both. UDP has no connection, so silence can mean a stopped service as well as one that
+  ignored the packet. Send something that the service answers.
+- **`send_hex` and `reply_contains_hex`** are the same for binary data, such as `"00 ff"`. At most 1 KB is
+  sent, and the first 16 KB of a reply are read. `send` can use `${secret:...}`. Alerts never show it, nor
+  the reply.
+
+Ping needs no privileges, but the system has to permit it. macOS, Debian 13 and Docker containers with a
+network of their own do. Many other Linux systems do not, such as Debian 12 and Ubuntu 24.04. FreeBSD cannot.
+`wireping status` then shows `cannot check` on that node, which does not count as downtime. The node has
+no vote on the check, but an alert still needs more than half of all reporting nodes, so permit ping on
+every node. This does it for all programs on the machine:
+
+```sh
+echo 'net.ipv4.ping_group_range = 0 2147483647' > /etc/sysctl.d/90-ping.conf
+sysctl -p /etc/sysctl.d/90-ping.conf
+```
 
 ## What to expect from a cluster
 

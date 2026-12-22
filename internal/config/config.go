@@ -69,6 +69,8 @@ const (
 	TypeHTTP = "http"
 	TypeTCP  = "tcp"
 	TypeTLS  = "tls"
+	TypeICMP = "icmp"
+	TypeUDP  = "udp"
 
 	DestSlack     = "slack"
 	DestPagerDuty = "pagerduty"
@@ -88,10 +90,15 @@ type Check struct {
 	Paused      bool          `yaml:"paused"`
 	Alerts      []string      `yaml:"alerts"`
 	Request     Request       `yaml:"request"`
+	Send        string        `yaml:"send" json:"-"`     // tcp and udp
+	SendHex     string        `yaml:"send_hex" json:"-"` // the same, for binary data
 	Expect      Expect        `yaml:"expect"`
 	Certificate Certificate   `yaml:"certificate"`
 
-	Rev string `yaml:"-"` // changes whenever the definition does
+	// Settings that older versions do not know are left out when empty, so that
+	// all other checks have the same Rev on every version.
+	Payload []byte `yaml:"-" json:",omitempty"` // from Send or SendHex
+	Rev     string `yaml:"-"`                   // changes whenever the definition does
 }
 
 type Request struct {
@@ -121,6 +128,10 @@ type Expect struct {
 	BodyMatches     *Regexp           `yaml:"body_matches"`
 	JSON            map[string]any    `yaml:"json"`
 	MaxResponseTime time.Duration     `yaml:"max_response_time"`
+
+	ReplyContains    string `yaml:"reply_contains" json:"-"` // tcp and udp
+	ReplyContainsHex string `yaml:"reply_contains_hex" json:"-"`
+	Reply            []byte `yaml:"-" json:",omitempty"` // from one of these two
 }
 
 type Certificate struct {
@@ -417,17 +428,68 @@ func (c *Check) prepare(o *Org) (errs []error) {
 		case u.User != nil || reference.MatchString(c.URL):
 			add("url must not contain credentials, use request headers or basic_auth")
 		}
-	case TypeTCP, TypeTLS:
+	case TypeTCP, TypeTLS, TypeUDP:
 		if c.URL != "" {
 			add("%s checks use address, not url", c.Type)
 		}
 		if _, port, err := net.SplitHostPort(c.Address); err != nil || port == "" {
 			add("address must be host:port")
 		}
+	case TypeICMP:
+		if c.URL != "" {
+			add("icmp checks use address, not url")
+		}
+		if _, err := netip.ParseAddr(c.Address); err != nil && (c.Address == "" || strings.ContainsAny(c.Address, ":/[] ")) {
+			add("address must be a host name or an IP address, without a port")
+		}
 	default:
-		add("type must be http, tcp or tls")
+		add("type must be http, tcp, tls, udp or icmp")
 	}
 	errs = append(errs, c.prepareRequest(o)...)
+	errs = append(errs, c.prepareExchange()...)
+	return errs
+}
+
+const maxPayload = 1024 // bytes, so that a datagram fits in one packet
+
+// prepareExchange handles what tcp and udp checks send and expect back. Its
+// errors never repeat a value, because it may hold a secret.
+func (c *Check) prepareExchange() (errs []error) {
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	read := func(name, text, digits string) []byte {
+		b := []byte(text)
+		if digits != "" {
+			var err error
+			if b, err = hex.DecodeString(strings.Join(strings.Fields(digits), "")); err != nil {
+				add("%s_hex must be pairs of hexadecimal digits, such as 00 ff", name)
+			}
+			if text != "" {
+				add("use %s or %s_hex, not both", name, name)
+			}
+		}
+		if len(b) > maxPayload {
+			add("%s must be at most %d bytes", name, maxPayload)
+		}
+		return b
+	}
+	e := &c.Expect
+	c.Payload, e.Reply = read("send", c.Send, c.SendHex), read("reply_contains", e.ReplyContains, e.ReplyContainsHex)
+	if reference.MatchString(e.ReplyContains) || reference.MatchString(e.ReplyContainsHex) {
+		add("reply_contains must not use secrets, because alerts show it")
+	}
+	if len(errs) > 0 {
+		return errs
+	}
+	send, reply := len(c.Payload) > 0, len(e.Reply) > 0
+	switch {
+	case c.Type == TypeUDP && !(send && reply):
+		add("udp checks need send and expect reply_contains (or send_hex and reply_contains_hex): UDP has no connection, " +
+			"so without an answer nobody can tell a working service from a stopped one; send something that the service answers")
+	case c.Type == TypeTCP && send && !reply:
+		add("send needs expect reply_contains: without looking at the answer, it proves no more than the connection does")
+	case c.Type != TypeTCP && c.Type != TypeUDP && (send || reply):
+		add("send and reply_contains are only for tcp and udp checks")
+	}
 	return errs
 }
 
@@ -464,6 +526,8 @@ func (c *Check) prepareRequest(o *Org) (errs []error) {
 		r.Headers[k] = v
 	}
 	secret("body", &r.Body)
+	secret("send", &c.Send)
+	secret("send_hex", &c.SendHex)
 	secret("bearer_token", &r.BearerToken)
 	if r.BasicAuth != nil {
 		secret("basic_auth username", &r.BasicAuth.Username)
@@ -558,6 +622,22 @@ func (o *Org) Destination(name string) *Destination {
 		}
 	}
 	return nil
+}
+
+// Format is raised when a configuration can contain something that older
+// versions of the program refuse to read.
+const Format = 1 // icmp and udp checks, send
+
+// Needs returns the Format a node must know to read this configuration.
+func (c *Config) Needs() int {
+	for _, o := range c.Organizations {
+		for _, k := range o.Checks {
+			if k.Type == TypeICMP || k.Type == TypeUDP || len(k.Expect.Reply) > 0 {
+				return 1
+			}
+		}
+	}
+	return 0
 }
 
 func (c *Config) Org(id string) *Org {

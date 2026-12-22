@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/icmp"
+
 	"wireping/internal/config"
 )
 
@@ -74,15 +76,45 @@ func TestBlockedTargets(t *testing.T) {
 	private := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer private.Close()
 	port := private.URL[strings.LastIndex(private.URL, ":"):]
+	datagrams := udpServer(t, "127.0.0.1:0", func([]byte) []byte { hits.Add(1); return []byte("pong") })
+	_, udpPort, _ := net.SplitHostPort(datagrams)
+	listen := openPing
+	openPing = func(network, address string) (*icmp.PacketConn, error) { hits.Add(1); return listen(network, address) }
+	defer func() { openPing = listen }()
+	const exchange = ", send: ping, expect: {reply_contains: pong}"
 	for _, target := range []string{
 		"url: '" + private.URL + "'",
 		"url: 'http://localhost" + port + "'", // blocked after the lookup
 		"url: 'http://[::ffff:127.0.0.1]" + port + "'",
 		"type: tcp, address: 'localhost" + port + "'",
+		"type: tcp, address: 'localhost" + port + "'" + exchange,
+		"type: tls, address: 'localhost" + port + "'",
+		"type: udp, address: 'localhost:" + udpPort + "'" + exchange,
+		"type: udp, address: '[::ffff:127.0.0.1]:" + udpPort + "'" + exchange,
+		"type: icmp, address: localhost",
+		"type: icmp, address: 127.0.0.1",
+		"type: icmp, address: '::1'",
+		"type: icmp, address: '::ffff:127.0.0.1'",
 		"url: 'http://169.254.169.254/latest/meta-data/'",
 	} {
 		if r := run(check(t, target), nil); r.Failure != Down || !strings.Contains(r.Error, "is not allowed") {
 			t.Errorf("%s: %q %q", target, r.Failure, r.Error)
+		}
+	}
+	// Metadata addresses stay blocked even if an organization may reach everything.
+	everything := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	for _, ip := range []string{"169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254"} {
+		hostPort := net.JoinHostPort(ip, "80")
+		for _, target := range []string{
+			"url: 'http://" + hostPort + "/'",
+			"type: tcp, address: '" + hostPort + "'",
+			"type: tls, address: '" + hostPort + "'",
+			"type: udp, address: '" + hostPort + "'" + exchange,
+			"type: icmp, address: '" + ip + "'",
+		} {
+			if r := run(check(t, target), everything); r.Failure != Down || !strings.Contains(r.Error, "is not allowed") {
+				t.Errorf("%s: %q %q", target, r.Failure, r.Error)
+			}
 		}
 	}
 	// 127.0.0.1 is allowed here, but the redirect leads to an address that is not.

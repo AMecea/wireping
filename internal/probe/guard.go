@@ -58,9 +58,18 @@ func allowed(a netip.Addr, allow []netip.Prefix) bool {
 	return publicV6.Contains(a) && !contains(specialV6, a)
 }
 
-// newDialer returns a dialer that refuses non-public addresses. The test runs
-// on the address actually being connected to, after the name lookup, so
-// neither DNS answers nor redirects can get around it.
+// guard refuses addresses that checks must not reach. It must see the address
+// that is actually used, after the name lookup.
+func guard(a netip.Addr, allow []netip.Prefix) error {
+	if !allowed(a, allow) {
+		return &BlockedError{a.Unmap()}
+	}
+	return nil
+}
+
+// newDialer returns a dialer for TCP and UDP that refuses non-public addresses.
+// The test runs on the address actually being connected to, after the name
+// lookup, so neither DNS answers nor redirects can get around it.
 func newDialer(allow []netip.Prefix) *net.Dialer {
 	return &net.Dialer{
 		KeepAlive: -1 * time.Second,
@@ -69,10 +78,7 @@ func newDialer(allow []netip.Prefix) *net.Dialer {
 			if err != nil {
 				return err
 			}
-			if !allowed(ap.Addr(), allow) {
-				return &BlockedError{ap.Addr().Unmap()}
-			}
-			return nil
+			return guard(ap.Addr(), allow)
 		},
 	}
 }

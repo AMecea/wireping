@@ -15,10 +15,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"wireping/internal/config"
 	"wireping/internal/mesh"
 	"wireping/internal/notify"
 	"wireping/internal/pki"
@@ -694,6 +696,50 @@ func TestAlertsDoNotWaitForTheConfiguration(t *testing.T) {
 	if notes := n.notes(n.config(), "x", "", message("x")); len(notes) == 0 {
 		t.Error("nobody would hear about changes to the cluster")
 	}
+}
+
+// A node of an older version would keep its old configuration, or have none
+// after a restart, and could then not even lead.
+func TestNewCheckTypesWaitForOldNodes(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "master", "two", "three")
+	site := newSite(t)
+	ping := []byte(strings.Replace(string(l.configYAML(site.URL)), "checks: [", "checks: [{name: Host, type: icmp, address: 127.0.0.1}, ", 1))
+	leader := l.leader().node
+	name := "two"
+	if leader.id.Name == name {
+		name = "three"
+	}
+	old := l.nodes[name]
+	id := old.node.id.ID
+	old.stop()
+	l.eventually("reports of the updated version have expired", func() bool { live, _ := leader.live(time.Now()); _, ok := live[id]; return !ok })
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { // reports like a version that knows nothing of formats
+		for ctx.Err() == nil {
+			leader.leader.receive(id, report{Full: true, Version: "v0"})
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	l.eventually("the old node is online", func() bool { return leader.everyoneOnline("") == nil })
+	if err := leader.Apply(l.soon(), ping); err == nil || !strings.Contains(err.Error(), "node "+name+" runs version v0") {
+		t.Errorf("an old node got a configuration it cannot read: %v", err)
+	}
+	if err := leader.Apply(l.soon(), l.configYAML(site.URL)); err != nil {
+		t.Errorf("a configuration that every version can read: %v", err)
+	}
+	cancel()
+	wg.Wait()
+	l.eventually("the old node is offline", func() bool { return leader.everyoneOnline("") != nil })
+	if err := leader.Apply(l.soon(), ping); err != nil {
+		t.Errorf("a node that is offline must not block changes: %v", err)
+	}
+	l.run(old)
+	l.eventually("the updated node has the new check", func() bool {
+		cfg := old.node.config()
+		return cfg != nil && cfg.Organizations[0].Checks[0].Type == config.TypeICMP
+	})
 }
 
 // An update restarts one node after the other. In between, the cluster works.

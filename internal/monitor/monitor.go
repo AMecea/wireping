@@ -159,6 +159,7 @@ type runner struct {
 	bad, good map[string]int       // results in a row, by kind
 	since     map[string]time.Time // first bad result in a row, by kind
 	certs     []*probe.CertInfo    // latest ones seen
+	unable    bool                 // this machine could not run the check last time
 }
 
 func newRunner(s *Scheduler, o *config.Org, c *config.Check) *runner {
@@ -225,6 +226,11 @@ func (r *runner) probe(ctx context.Context) (res probe.Result, ok bool) {
 // says something about. It returns true if a failure still has to be confirmed,
 // so the check should run again soon.
 func (r *runner) handle(res probe.Result) (confirm bool) {
+	if res.Failure == probe.Unable {
+		r.withdraw(res.Error)
+		return false
+	}
+	r.unable = false
 	switch res.Failure {
 	case probe.Down:
 		confirm = r.count(kindDown, true, res.Error, res.At)
@@ -285,6 +291,24 @@ func (r *runner) retries() int {
 		return 3
 	}
 	return 1
+}
+
+// withdraw takes all votes back, because this node does not know any more how
+// the target is.
+func (r *runner) withdraw(reason string) {
+	if !r.unable {
+		slog.Warn("cannot run check, so this node does not vote on it", "org", r.org.ID, "check", r.check.ID, "error", reason)
+	}
+	r.unable = true
+	clear(r.bad)
+	clear(r.good)
+	clear(r.since)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.votes) > 0 {
+		clear(r.votes)
+		r.wake()
+	}
 }
 
 func (r *runner) vote(v Vote) {

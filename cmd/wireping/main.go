@@ -440,7 +440,9 @@ func status(o *options) error {
 	fmt.Fprintln(w, "CHECK\tSTATE\tUPTIME 24H\tMEDIAN\t95TH PCT\tCERTIFICATE\tDETAIL")
 	for _, c := range s.Checks {
 		state, uptime, cert, detail := "up", "-", "-", c.Error
-		if c.Failure != "" {
+		if c.Failure == string(probe.Unable) {
+			state = "cannot check"
+		} else if c.Failure != "" {
 			state = "failing here"
 		}
 		if c.Last.IsZero() {

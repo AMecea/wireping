@@ -26,6 +26,7 @@ const (
 	OK        Failure = ""
 	Down      Failure = "down"
 	BadCert   Failure = "certificate"
+	Unable    Failure = "unable" // this machine could not run the check, which says nothing about the target
 	maxBody           = 1 << 20
 	maxError          = 300
 	userAgent         = "wireping/1"
@@ -67,13 +68,14 @@ func (s *seenCert) get() *CertInfo {
 // Prober runs one configured check.
 type Prober struct {
 	check  *config.Check
+	allow  []netip.Prefix
 	dialer *net.Dialer
 	roots  *x509.CertPool // nil means the system's
 	client []tls.Certificate
 }
 
 func New(c *config.Check, allowPrivate []netip.Prefix) *Prober {
-	p := &Prober{check: c, dialer: newDialer(allowPrivate)}
+	p := &Prober{check: c, allow: allowPrivate, dialer: newDialer(allowPrivate)}
 	if ca := c.Certificate.CA; ca != "" {
 		p.roots = x509.NewCertPool()
 		p.roots.AppendCertsFromPEM([]byte(ca))
@@ -94,9 +96,12 @@ func (p *Prober) Run(ctx context.Context) Result {
 		err  error
 		seen seenCert
 	)
-	if p.check.Type == config.TypeHTTP {
+	switch p.check.Type {
+	case config.TypeHTTP:
 		err = p.http(ctx, &r, &seen)
-	} else {
+	case config.TypeICMP:
+		err = p.ping(ctx, &r)
+	default:
 		err = p.connect(ctx, &r, &seen)
 	}
 	r.Timing.Total = time.Since(r.At)
@@ -104,8 +109,11 @@ func (p *Prober) Run(ctx context.Context) Result {
 	if err != nil {
 		r.Failure = Down
 		var ce *CertError
+		var le *LocalError
 		if errors.As(err, &ce) {
 			r.Failure = BadCert
+		} else if errors.As(err, &le) {
+			r.Failure = Unable
 		}
 		r.Error = p.explain(err)
 		return r
@@ -115,16 +123,23 @@ func (p *Prober) Run(ctx context.Context) Result {
 	return r
 }
 
-// connect handles tcp and tls checks.
+// connect handles tcp, tls and udp checks.
 func (p *Prober) connect(ctx context.Context, r *Result, seen *seenCert) error {
-	conn, err := p.dialer.DialContext(ctx, "tcp", p.check.Address)
+	network, took := "tcp", &r.Timing.Connect
+	if p.check.Type == config.TypeUDP {
+		network, took = "udp", &r.Timing.DNS // connecting sends nothing, the time goes into the lookup
+	}
+	conn, err := p.dialer.DialContext(ctx, network, p.check.Address)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	r.Timing.Connect = time.Since(r.At)
-	if p.check.Type == config.TypeTCP {
-		return nil
+	*took = time.Since(r.At)
+	if p.check.Type != config.TypeTLS {
+		if len(p.check.Expect.Reply) == 0 { // only a tcp check can do without
+			return nil
+		}
+		return p.exchange(ctx, conn, r)
 	}
 	start := time.Now()
 	host, _, _ := net.SplitHostPort(p.check.Address)

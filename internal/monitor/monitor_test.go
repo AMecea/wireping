@@ -3,6 +3,8 @@ package monitor
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,6 +26,7 @@ func load(t *testing.T, checks string) *config.Config {
 organizations:
   - id: acme
     allow_private: [127.0.0.0/8]
+    secrets: {k: hidden1}
     destinations:
       - {name: ops, type: slack, url: "https://hooks.slack.com/services/x"}
       - {name: oncall, type: pagerduty, routing_key: key}
@@ -259,6 +262,38 @@ func TestMajorityDecides(t *testing.T) {
 	}
 }
 
+// A node that is not allowed to ping knows nothing about the target.
+func TestNodeThatCannotCheckHasNoVote(t *testing.T) {
+	down := probe.Result{At: time.Now(), Failure: probe.Down, Error: "no answer"}
+	up := probe.Result{At: time.Now()}
+	unable := probe.Result{At: time.Now(), Failure: probe.Unable, Error: "this machine cannot ping"}
+	const check = "{name: Router, type: icmp, address: router.example, retries: 0}"
+
+	h := newHarness(t, check, 1)
+	for range 5 {
+		if h.handle(unable) {
+			t.Fatal("trying again soon does not help")
+		}
+	}
+	h.expect("it cannot check")
+	h.handle(down)
+	h.expect("outage", "ops: Router is down", "oncall: Router is down")
+	h.handle(unable)
+	h.expect("not known to be over")
+	h.handle(up)
+	h.expect("recovery", "ops: Router is up again", "oncall: Router is up again")
+
+	h = newHarness(t, check, 3)
+	h.nodes[0].handle(down)
+	h.expect("one of three")
+	h.nodes[0].handle(unable)
+	h.nodes[1].handle(down)
+	h.nodes[2].handle(up)
+	h.expect("the first one's old vote does not count any more")
+	h.nodes[2].handle(down)
+	h.expect("both others see it", "ops: Router is down", "oncall: Router is down")
+}
+
 func TestVotesForAnOldDefinitionDoNotCount(t *testing.T) {
 	h := newHarness(t, "{name: Shop, url: 'http://shop.example', retries: 0}", 3)
 	for _, n := range h.nodes {
@@ -279,6 +314,80 @@ func TestOneNodeSeesTheOldCertificate(t *testing.T) {
 	h.expect("one server was forgotten", "ops: Shop: certificate expires in 5 days", "oncall: Shop: certificate expires in 5 days")
 	h.nodes[2] = nil
 	h.expect("everyone left has seen only the new one", "ops: Shop: certificate was renewed", "oncall: Shop: certificate was renewed")
+}
+
+// The whole way from the setting to the alert, for the checks without HTTP.
+func TestAlertsForEveryProtocol(t *testing.T) {
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	go func() { // gives the payload back
+		buf := make([]byte, 100)
+		for {
+			n, from, err := udp.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			udp.WriteTo(buf[:n], from)
+		}
+	}()
+	go func() {
+		for {
+			c, err := tcp.Accept()
+			if err != nil {
+				return
+			}
+			io.CopyN(c, c, 11)
+			c.Close()
+		}
+	}()
+	for _, check := range []string{
+		"type: udp, address: '" + udp.LocalAddr().String() + "', send: 'key=${secret:k}'",
+		"type: tcp, address: '" + tcp.Addr().String() + "', send: 'key=${secret:k}'",
+	} {
+		h := &harness{t: t, state: state.New(), nodes: make([]*runner, 1), now: time.Now()}
+		see := func(reply, limit string) state.Incident {
+			t.Helper()
+			h.cfg = load(t, "{name: Echo, retries: 0, "+check+", expect: {reply_contains: "+reply+", max_response_time: "+limit+"}}")
+			h.restart(0)
+			o := h.cfg.Organizations[0]
+			for range confirmations {
+				h.handle(probe.New(o.Checks[0], o.AllowPrivate).Run(t.Context()))
+			}
+			h.judge()
+			for _, i := range h.state.Incidents {
+				if i.Open() {
+					return i
+				}
+			}
+			return state.Incident{}
+		}
+		if i := see("key", "10s"); i.ID != "" {
+			t.Errorf("%s: %+v", check, i)
+		}
+		if i := see("key", "1ns"); i.Kind != kindSlow {
+			t.Errorf("%s: %+v, want slow", check, i)
+		}
+		h.state = state.New()
+		i := see("other", "10s")
+		if i.Kind != kindDown || !strings.Contains(i.Reason, `reply of 11 bytes does not contain "other"`) {
+			t.Errorf("%s: %+v, want down", check, i)
+		}
+		all, _ := json.Marshal(h.state)
+		for _, n := range h.state.Notes {
+			all = append(all, n.Payload...)
+		}
+		if len(h.state.Notes) != 2 || strings.Contains(string(all), "hidden1") {
+			t.Errorf("%d alerts, or the secret is in them: %s", len(h.state.Notes), all)
+		}
+	}
 }
 
 func TestSchedulerFollowsTheConfiguration(t *testing.T) {
