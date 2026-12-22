@@ -1,0 +1,55 @@
+# Copy to uptimed.yaml, which git ignores.
+# ${env:NAME} and ${file:/path} work in secrets and destinations.
+# ${secret:name} works in check headers, body, login and certificates.
+node: master
+data_dir: data
+
+organizations:
+  - id: acme
+    name: Acme Retail
+    limits: { checks: 50, min_interval: 10s }
+    # allow_private: [10.0.5.0/24]   # checks reach only public addresses unless listed here
+    secrets:
+      api_token: ${env:API_TOKEN}
+
+    destinations:
+      - { name: ops, type: slack, url: "${env:SLACK_WEBHOOK_URL}" }
+      - { name: oncall, type: pagerduty, routing_key: "${env:PAGERDUTY_ROUTING_KEY}", region: us }  # or eu
+    alerts: [ops, oncall]            # default for every check
+    tag_alerts:                      # used instead of the default for checks with the tag
+      team:payments: [ops, oncall]
+    paused_tags: []                  # e.g. [team:payments] during maintenance
+
+    checks:
+      - name: Public API
+        url: https://api.example.com/health
+        tags: [prod, team:payments]
+        interval: 30s
+        timeout: 10s
+        retries: 3                   # failures to confirm before alerting
+        retry_delay: 5s
+        request:
+          method: POST
+          headers:
+            Authorization: Bearer ${secret:api_token}
+            Content-Type: application/json
+          body: '{"ping": true}'
+          follow_redirects: false
+          # basic_auth: { username: x, password: "${secret:...}" }
+          # bearer_token: ${secret:...}
+          # client_certificate: { cert: "${secret:...}", key: "${secret:...}" }
+        expect:
+          status: [200, 204]         # also 2xx or 200-299
+          headers: { Content-Type: application/json }   # value contains
+          body_contains: healthy
+          # body_matches: "version [0-9]+"
+          json: { database.status: ok }
+          max_response_time: 800ms   # slower three times in a row: warning to Slack
+        certificate:
+          warn_days: [30, 14, 7, 3, 1]   # 7 and below also go to PagerDuty
+          # server_name: internal.example.com
+          # ca: ${secret:...}
+
+      - { name: Website, url: https://www.example.com, tags: [prod, team:web] }
+      - { name: Database port, type: tcp, address: "db.example.com:5432", tags: [internal] }
+      - { name: Mail certificate, type: tls, address: "mail.example.com:465", tags: [internal] }
