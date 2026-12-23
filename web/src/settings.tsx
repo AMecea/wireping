@@ -56,23 +56,29 @@ function Saved<T>({ title, about, value, save, children }: { title: string; abou
   )
 }
 
-const types: [string, string][] = [['slack', 'Slack'], ['pagerduty', 'PagerDuty']]
+const types: [string, string][] = [['slack', 'Slack'], ['pagerduty', 'PagerDuty'], ['telegram', 'Telegram']]
+const secrets: Record<string, [string, string]> = {
+  slack: ['Webhook address', 'From an incoming webhook in Slack, such as https://hooks.slack.com/services/…'],
+  pagerduty: ['Integration key', 'From an Events API v2 integration'],
+  telegram: ['Bot token', 'From @BotFather in Telegram, such as 123456:ABC-DEF…'],
+}
 
 function Destinations({ d, change }: { d: Data; change: Change }) {
-  const empty = { name: '', type: 'slack', region: '', value: '' }
+  const empty = { name: '', type: 'slack', region: '', chat: '', value: '' }
   const [form, setForm] = useState<typeof empty | null>(null)
   const act = useAction()
-  const known = form && d.destinations.find((x) => x.name === form.name)
+  const known = form && d.destinations.find((x) => x.name === form.name && x.type === form.type)
+  const [secret, hint] = secrets[form?.type ?? 'slack']!
   return (
     <section>
       <h2>Alert destinations</h2>
       <ul className="list">
         {d.destinations.map((x) => (
           <li key={x.name}>
-            <div><strong>{x.name}</strong><small>{types.find(([t]) => t === x.type)?.[1] ?? x.type}{x.region && `, ${x.region}`}</small></div>
+            <div><strong>{x.name}</strong><small>{types.find(([t]) => t === x.type)?.[1] ?? x.type}{x.region && `, ${x.region}`}{x.chat && `, ${x.chat}`}</small></div>
             <div className="row">
-              <button type="button" onClick={() => { act.clear(); setForm({ name: x.name, type: x.type, region: x.region ?? '', value: '' }) }}>Change</button>
-              <Confirm button="Remove" title={`Remove ${x.name}?`} action={() => change({ destination: { name: x.name, type: x.type, region: '', value: null, remove: true } })}><p>Nothing may use it any more.</p></Confirm>
+              <button type="button" onClick={() => { act.clear(); setForm({ name: x.name, type: x.type, region: x.region ?? '', chat: x.chat ?? '', value: '' }) }}>Change</button>
+              <Confirm button="Remove" title={`Remove ${x.name}?`} action={() => change({ destination: { name: x.name, type: x.type, region: '', chat: '', value: null, remove: true } })}><p>Nothing may use it any more.</p></Confirm>
             </div>
           </li>
         ))}
@@ -81,12 +87,13 @@ function Destinations({ d, change }: { d: Data; change: Change }) {
       {!form ? <button type="button" onClick={() => { act.clear(); setForm(empty) }}>Add a destination</button> : (
         <form className="card" onSubmit={async (e) => {
           e.preventDefault()
-          if (await act.run(() => change({ destination: { ...form, region: form.type === 'pagerduty' ? form.region : '', value: form.value || null, remove: false } }))) setForm(null)
+          if (await act.run(() => change({ destination: { ...form, region: form.type === 'pagerduty' ? form.region : '', chat: form.type === 'telegram' ? form.chat : '', value: form.value || null, remove: false } }))) setForm(null)
         }}>
           <Text label="Name" value={form.name} onChange={(name) => setForm({ ...form, name })} required />
           <Select label="Type" value={form.type} onChange={(type) => setForm({ ...form, type })} options={types} />
-          <Text label={form.type === 'slack' ? 'Webhook address' : 'Integration key'} type="password" autoComplete="new-password" value={form.value} onChange={(value) => setForm({ ...form, value })} required={!known}
-            hint={known ? 'Leave this empty to keep the current one. It cannot be shown.' : form.type === 'slack' ? 'From an incoming webhook in Slack, such as https://hooks.slack.com/services/…' : 'From an Events API v2 integration'} />
+          <Text label={secret} type="password" autoComplete="new-password" value={form.value} onChange={(value) => setForm({ ...form, value })} required={!known}
+            hint={known ? 'Leave this empty to keep the current one. It cannot be shown.' : hint} />
+          {form.type === 'telegram' && <Text label="Chat ID" value={form.chat} onChange={(chat) => setForm({ ...form, chat })} required hint="Such as -1001234567890, or the @name of a public group or channel. The bot has to be in it." />}
           {form.type === 'pagerduty' && <Select label="Region" value={form.region} onChange={(region) => setForm({ ...form, region })} options={[['', 'US'], ['eu', 'EU']]} />}
           {act.error && <Problem>{act.error}</Problem>}
           <div className="row"><button className="main" disabled={act.busy}>Save</button><button type="button" onClick={() => setForm(null)}>Cancel</button></div>

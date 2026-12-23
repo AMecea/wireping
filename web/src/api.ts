@@ -49,7 +49,7 @@ export interface Invitation { id: string; note: string; role: Role; by: string; 
 export interface Members { members: Member[]; invitations: Invitation[] }
 export interface Settings {
   name: string; count: number; secrets: string[]
-  destinations: { name: string; type: string; region?: string }[]
+  destinations: { name: string; type: string; region?: string; chat?: string }[]
   alerts: string[]
   tags: { tag: string; paused: boolean; alerts: string[]; checks: number }[]
   limits: { checks: number; minInterval: string; allowPrivate: string[] }

@@ -68,7 +68,7 @@ done
 # --- the machines
 for n in master two three; do
 	mkdir -p "/etc/netns/$n" "/m/$n"
-	printf '203.0.113.10 hooks.slack.com events.pagerduty.com site.lab\n203.0.113.2 master.lab\n' > "/etc/netns/$n/hosts"
+	printf '203.0.113.10 hooks.slack.com events.pagerduty.com api.telegram.org site.lab\n203.0.113.2 master.lab\n' > "/etc/netns/$n/hosts"
 	install -d -o net -g net -m 750 "/m/$n/run"
 	install -d -o net -g net -m 700 "/m/$n/net"
 	install -d -o app -g app -m 700 "/m/$n/app"
@@ -100,7 +100,8 @@ give() {
 	    destinations:
 	      - {name: ops, type: slack, url: "https://hooks.slack.com/x"}
 	      - {name: oncall, type: pagerduty, routing_key: k}
-	    alerts: [ops, oncall]
+	      - {name: phones, type: telegram, bot_token: "1:x", chat_id: -1001}
+	    alerts: [ops, oncall, phones]
 	    checks: [{name: $2, url: "http://site.lab/", interval: 10s}]
 	C
 	cli "$1" apply -config /tmp/config.yaml
@@ -139,14 +140,15 @@ if [ "$mode" = direct ]; then
 	give two Store
 	until_ok "a change without the master" 10 shows three 'acme/store'
 	on two wget -qO- http://site.lab/set-down
-	until_ok "alert without the master" 60 got_one 'Store is down'
+	until_ok "alert without the master" 60 got_one 'slack.*Store is down'
 	until_ok "PagerDuty too" 10 got_one 'pagerduty.*trigger'
+	until_ok "and Telegram" 10 got_one 'telegram.*Store is down'
 	up master
 	until_ok "master is back" 60 online two 3
 	on two wget -qO- http://site.lab/set-up
-	until_ok "recovery" 60 got_one 'Store is up again'
+	until_ok "recovery" 60 got_one 'slack.*Store is up again'
 	sleep 5
-	[ "$(got 'Store is down')" = 1 ] && [ "$(got trigger)" = 1 ] || fail "repeated alerts"
+	[ "$(got 'slack.*Store is down')" = 1 ] && [ "$(got trigger)" = 1 ] && [ "$(got 'telegram.*Store is down')" = 1 ] || fail "repeated alerts"
 	cli two node remove three
 	until_ok "the removed node knows it" 15 grep -q 'does nothing now' /m/three/log
 	stop three TERM

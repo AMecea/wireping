@@ -281,3 +281,30 @@ func TestPlatformAlerts(t *testing.T) {
 		t.Error("an organization took the reserved name")
 	}
 }
+
+func TestTelegramNeedsUpdatedNodes(t *testing.T) {
+	const phones = `destinations: [{name: phones, type: telegram, bot_token: "12:x", chat_id: -5}]`
+	for name, file := range map[string]string{
+		"an organization": "organizations: [{id: a, " + phones + ", checks: [{name: x, type: icmp, address: x.com}]}]",
+		"the platform":    "platform: {" + phones + "}\norganizations: [{id: a}]",
+	} {
+		c, err := Parse([]byte(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Needs() != 3 {
+			t.Errorf("%s: would be sent to nodes that cannot read it", name)
+		}
+	}
+	c, err := Parse([]byte(`organizations: [{id: a, alerts: [one, same, two], destinations: [
+		{name: one, type: telegram, bot_token: "12:x", chat_id: -5}, {name: same, type: telegram, bot_token: "12:x", chat_id: "-5"}, {name: two, type: telegram, bot_token: "12:x", chat_id: -6}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Organizations[0].AlertsFor(&Check{}); len(got) != 2 || got[1].Name != "two" {
+		t.Errorf("an alert would go to %d chats", len(got))
+	}
+	if h := c.Organizations[0].Hides(); h.Clean("bot12:x/sendMessage") != "bot[hidden]/sendMessage" {
+		t.Error("the token is shown")
+	}
+}

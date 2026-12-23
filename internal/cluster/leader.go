@@ -420,7 +420,7 @@ func (n *Node) everyoneReads(cfg *config.Config) error {
 	}
 	for _, m := range state.SortNodes(n.members()) {
 		if r, ok := live[m.ID]; ok && r.Format < cfg.Needs() {
-			return fmt.Errorf("node %s runs version %s, which does not know icmp, udp and send yet: update it first", m.Name, r.Version)
+			return fmt.Errorf("node %s runs version %s, which does not know everything in this configuration yet: update it first", m.Name, r.Version)
 		}
 	}
 	return nil

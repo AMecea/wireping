@@ -347,6 +347,7 @@ type destination struct {
 	Name   string `json:"name"`
 	Type   string `json:"type"`
 	Region string `json:"region,omitempty"`
+	Chat   string `json:"chat,omitempty"`
 }
 
 type tagSetting struct {
@@ -369,7 +370,7 @@ func (s *server) settings(c *call) (any, error) {
 	sortStrings(secrets)
 	destinations := []destination{}
 	for _, d := range o.Destinations {
-		destinations = append(destinations, destination{d.Name, d.Type, d.Region})
+		destinations = append(destinations, destination{d.Name, d.Type, d.Region, d.ChatID})
 	}
 	tags := []tagSetting{}
 	for _, t := range tagsOf(o) {

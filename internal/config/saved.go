@@ -27,6 +27,7 @@ func hiddenFields(top *yaml.Node, f func(place string, m *yaml.Node, name string
 			if name := field(d, "name"); name != nil {
 				f(place+" destination "+name.Value, d, "url")
 				f(place+" destination "+name.Value, d, "routing_key")
+				f(place+" destination "+name.Value, d, "bot_token")
 			}
 		}
 	}
@@ -155,6 +156,8 @@ func Fill(file, current []byte) ([]byte, uint64, error) {
 			set(m, name, "")
 		case current == nil && name == "send_hex":
 			set(m, name, "00")
+		case current == nil && name == "bot_token":
+			set(m, name, "0:saved")
 		case current == nil:
 			set(m, name, "https://hooks.slack.com/")
 		case value == nil:

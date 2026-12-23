@@ -56,7 +56,7 @@ docker volume create $name >/dev/null
 docker run -d --name $name-sites --network $name --ip 203.0.113.10 -v $name:/shared --entrypoint pages $name sites /shared/ca.pem >/dev/null
 hosts=
 for h in shop api portal mail search images wiki router; do hosts="$hosts --add-host $h.example.com:203.0.113.10"; done
-hosts="$hosts --add-host warehouse.example.net:203.0.113.10 --add-host hooks.slack.com:203.0.113.10 --add-host events.pagerduty.com:203.0.113.10"
+hosts="$hosts --add-host warehouse.example.net:203.0.113.10 --add-host hooks.slack.com:203.0.113.10 --add-host events.pagerduty.com:203.0.113.10 --add-host api.telegram.org:203.0.113.10"
 nodes="frankfurt virginia singapore"
 program() { if [ "$1" = 3 ] && [ -n "${OLD:-}" ]; then echo old; else echo wireping; fi; }
 i=0

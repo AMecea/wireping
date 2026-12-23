@@ -19,6 +19,7 @@ organizations:
     destinations:
       - { name: ops, type: slack, url: "${env:SLACK_WEBHOOK_URL}" }
       - { name: oncall, type: pagerduty, routing_key: "${env:PAGERDUTY_ROUTING_KEY}", region: us }  # or eu
+      # - { name: phones, type: telegram, bot_token: "${env:TELEGRAM_BOT_TOKEN}", chat_id: -1001234567890 }
     alerts: [ops, oncall]            # default for every check
     tag_alerts:                      # used instead of the default for checks with the tag
       team:payments: [ops, oncall]
@@ -48,7 +49,7 @@ organizations:
           body_contains: healthy
           # body_matches: "version [0-9]+"
           json: { database.status: ok }
-          max_response_time: 800ms   # slower three times in a row: warning to Slack
+          max_response_time: 800ms   # slower three times in a row: a warning, but not to PagerDuty
         certificate:
           warn_days: [30, 14, 7, 3, 1]   # 7 and below also go to PagerDuty
           # server_name: internal.example.com

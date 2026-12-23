@@ -59,10 +59,12 @@ type Limits struct {
 
 type Destination struct {
 	Name       string `yaml:"name"`
-	Type       string `yaml:"type"` // slack or pagerduty
+	Type       string `yaml:"type"` // slack, pagerduty or telegram
 	URL        string `yaml:"url"`
 	RoutingKey string `yaml:"routing_key"`
 	Region     string `yaml:"region"` // pagerduty: us (default) or eu
+	BotToken   string `yaml:"bot_token"`
+	ChatID     string `yaml:"chat_id"` // telegram: a number, or the @name of a public group or channel
 }
 
 const (
@@ -74,6 +76,7 @@ const (
 
 	DestSlack     = "slack"
 	DestPagerDuty = "pagerduty"
+	DestTelegram  = "telegram"
 )
 
 type Check struct {
@@ -292,6 +295,8 @@ var (
 	idPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	tagPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,62}$`)
 	nonSlug    = regexp.MustCompile(`[^a-z0-9]+`)
+	botToken   = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`) // it becomes part of an address
+	chatID     = regexp.MustCompile(`^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]*)$`)
 	reference  = regexp.MustCompile(`\$\{(\w+):([^}]*)\}`)
 )
 
@@ -371,8 +376,15 @@ func (d *Destination) prepare() error {
 		if d.Region != "" && d.Region != "us" && d.Region != "eu" {
 			return errors.New("region must be us or eu")
 		}
+	case DestTelegram:
+		if !botToken.MatchString(d.BotToken) {
+			return errors.New("bot_token must be the token from @BotFather, such as 123456:ABC-DEF")
+		}
+		if !chatID.MatchString(d.ChatID) {
+			return errors.New("chat_id must be a number such as -1001234567890, or the @name of a public group or channel")
+		}
 	default:
-		return fmt.Errorf("type must be %s or %s", DestSlack, DestPagerDuty)
+		return fmt.Errorf("type must be %s, %s or %s", DestSlack, DestPagerDuty, DestTelegram)
 	}
 	return nil
 }
@@ -616,7 +628,7 @@ func (o *Org) AlertsFor(c *Check) []*Destination {
 	for _, n := range names {
 		d := o.Destination(n)
 		if d != nil && !slices.ContainsFunc(out, func(e *Destination) bool {
-			return e.Type == d.Type && e.URL == d.URL && e.RoutingKey == d.RoutingKey
+			return e.Type == d.Type && e.URL == d.URL && e.RoutingKey == d.RoutingKey && e.BotToken == d.BotToken && e.ChatID == d.ChatID
 		}) {
 			out = append(out, d)
 		}
@@ -635,18 +647,21 @@ func (o *Org) Destination(name string) *Destination {
 
 // Format is raised when the configuration or the shared state can contain
 // something that older versions of the program do not know.
-const Format = 2 // 1: icmp and udp checks, send; 2: accounts, changes from the dashboard
+const Format = 3 // 1: icmp and udp checks, send; 2: accounts, changes from the dashboard; 3: telegram
 
 // Needs returns the Format a node must know to read this configuration.
-func (c *Config) Needs() int {
-	for _, o := range c.Organizations {
+func (c *Config) Needs() (format int) {
+	for _, o := range append([]*Org{c.platform}, c.Organizations...) {
+		if slices.ContainsFunc(o.Destinations, func(d *Destination) bool { return d.Type == DestTelegram }) {
+			return 3
+		}
 		for _, k := range o.Checks {
 			if k.Type == TypeICMP || k.Type == TypeUDP || len(k.Expect.Reply) > 0 {
-				return 1
+				format = 1
 			}
 		}
 	}
-	return 0
+	return format
 }
 
 func (c *Config) Org(id string) *Org {

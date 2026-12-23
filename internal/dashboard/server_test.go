@@ -36,6 +36,7 @@ organizations:
     destinations:
       - {name: ops, type: slack, url: "https://hooks.slack.com/services/hidden-hook"}
       - {name: oncall, type: pagerduty, routing_key: hidden-routing-key}
+      - {name: phones, type: telegram, bot_token: "12:hidden-bot", chat_id: "-100200"}
     alerts: [ops, oncall]
     tag_alerts: {"team:web": [ops]}
     checks:
@@ -403,7 +404,7 @@ func TestSecretsStayOnTheServer(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(shown["/api/organizations/acme/settings"], `"secrets":["api_token","unused"]`) {
+	if s := shown["/api/organizations/acme/settings"]; !strings.Contains(s, `"secrets":["api_token","unused"]`) || !strings.Contains(s, `{"name":"phones","type":"telegram","chat":"-100200"}`) {
 		t.Errorf("settings: %s", shown["/api/organizations/acme/settings"])
 	}
 	if c := s.node.Config().Org("acme").Checks[0]; c.Request.Headers["Authorization"] != "Bearer hidden-secret" {

@@ -155,6 +155,17 @@ func TestEdits(t *testing.T) {
 				d := o.Destination("oncall")
 				return d.RoutingKey == "hidden-key" && d.Region == "us"
 			}, []string{"changed destination oncall"}},
+		{"a Telegram group", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "phones", Type: "telegram", Chat: " -1001234567890 ", Value: text("12:AB-c_d")}}, "",
+			func(o *Org) bool {
+				return *o.Destination("phones") == Destination{Name: "phones", Type: "telegram", BotToken: "12:AB-c_d", ChatID: "-1001234567890"}
+			}, []string{"added destination phones"}},
+		{"another service", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "oncall", Type: "telegram", Chat: "@ops", Value: text("12:x")}}, "",
+			func(o *Org) bool {
+				return *o.Destination("oncall") == Destination{Name: "oncall", Type: "telegram", BotToken: "12:x", ChatID: "@ops"}
+			}, []string{"changed destination oncall"}},
+		{"another service without its token", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "oncall", Type: "telegram", Chat: "1"}}, "is missing", nil, nil},
+		{"a token that leads elsewhere", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "x", Type: "telegram", Chat: "1", Value: text("12:x/../../y")}}, "@BotFather", nil, nil},
+		{"no chat", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "x", Type: "telegram", Value: text("12:x")}}, "chat_id must be", nil, nil},
 		{"a destination in use", &Edit{Org: "acme", Destination: &DestinationEdit{Name: "ops", Remove: true}}, `unknown destination "ops"`, nil, nil},
 		{"default alerts", &Edit{Org: "acme", Alerts: &[]string{"ops", "oncall"}}, "", func(o *Org) bool { return len(o.Alerts) == 2 }, []string{"changed the default alerts"}},
 		{"a tag", &Edit{Org: "acme", Tag: &TagEdit{"team:web", nil, true}}, "", func(o *Org) bool {

@@ -102,7 +102,8 @@ type DestinationEdit struct {
 	Name   string  `json:"name"`
 	Type   string  `json:"type"`
 	Region string  `json:"region"`
-	Value  *string `json:"value"` // address or key, nil keeps the one there is
+	Chat   string  `json:"chat"`
+	Value  *string `json:"value"` // address, key or token, nil keeps the one there is
 	Remove bool    `json:"remove"`
 }
 
@@ -450,20 +451,28 @@ func (d *DestinationEdit) make(org *yaml.Node, o *Org) error {
 	} else {
 		list.Content = append(list.Content, n)
 	}
-	key, other := "url", "routing_key"
-	if d.Type == DestPagerDuty {
-		key, other = other, key
+	key := "url"
+	switch d.Type {
+	case DestPagerDuty:
+		key = "routing_key"
+	case DestTelegram:
+		key = "bot_token"
 	}
 	if err := short("the name", d.Name); err != nil {
 		return err
 	}
 	if d.Value == nil && field(n, key) == nil {
-		return errors.New("the address or key is missing")
+		return errors.New("the address, key or token is missing")
 	}
 	set(n, "name", d.Name)
 	set(n, "type", d.Type)
-	set(n, other, "")
+	for _, other := range []string{"url", "routing_key", "bot_token"} {
+		if other != key {
+			set(n, other, "")
+		}
+	}
 	set(n, "region", d.Region)
+	set(n, "chat_id", strings.TrimSpace(d.Chat))
 	if d.Value != nil {
 		set(n, key, strings.TrimSpace(*d.Value))
 	}

@@ -17,7 +17,7 @@ a node stops.
 
 - **Checks:** websites and APIs, TCP and UDP services, TLS certificates and ping. A check can require a
   status, headers, text, JSON values, a reply and a maximum response time.
-- **Alerts:** Slack and PagerDuty, chosen for each check or by tag.
+- **Alerts:** Slack, PagerDuty and Telegram, chosen for each check or by tag.
 - **Dashboard:** response times for up to a year, certificates, incidents and nodes, on every node. Admins
   edit checks, test them from all nodes before saving, and invite people.
 - **AI assistants:** Claude and others can look at checks and incidents, and change checks if you let them.
@@ -37,6 +37,7 @@ flowchart LR
     three["Node three"] -->|up| leader
     leader{"Leader:<br/>2 of 3 say down"} --> slack["Slack"]
     leader --> pagerduty["PagerDuty"]
+    leader --> telegram["Telegram"]
 ```
 
 1. Every node runs every check and repeats a failed one before it counts as down.
@@ -328,7 +329,7 @@ organizations:
         expect:
           status: [200]
           json: { database.status: ok }
-          max_response_time: 800ms     # slower three times in a row: warning to Slack
+          max_response_time: 800ms     # slower three times in a row: a warning, but not to PagerDuty
       - { name: Website, url: https://www.example.com, tags: [team:web] }
       - { name: Database port, type: tcp, address: "db.example.com:5432" }
       - { name: Mail certificate, type: tls, address: "mail.example.com:465" }
@@ -343,6 +344,18 @@ organizations:
 `${env:...}` and `${file:...}` are filled in on the machine where you run `apply`, or `run` on a single
 node. [wireping.example.yaml](wireping.example.yaml) shows the other settings, such as routing alerts by
 tag, pausing a tag, logins and client certificates.
+
+### Alerts on Telegram
+
+Create a bot with [@BotFather](https://t.me/BotFather), which gives you its token, and add the bot to a group. Then
+open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser: it shows the `chat` with its `id`.
+
+```yaml
+      - { name: phones, type: telegram, bot_token: "${env:TELEGRAM_BOT_TOKEN}", chat_id: -1001234567890 }
+```
+
+A public group or channel can also be given by its name, such as `chat_id: "@example_ops"`. In a channel, the bot has
+to be an admin. Several destinations can use the same bot.
 
 ### Ping, TCP and UDP
 
@@ -376,12 +389,12 @@ sysctl -p /etc/sysctl.d/90-ping.conf
   through the master, encrypted end to end. `wireping status` then shows the link as `relayed`. Such nodes
   lose each other when the master stops, so give a second node a public address: `-public HOST` when it
   joins, and UDP 51820 open.
-- **An alert can repeat on Slack**, if the leader dies after sending and before recording it. PagerDuty
-  merges the repeat.
+- **An alert can repeat on Slack and Telegram**, if the leader dies after sending and before recording it.
+  PagerDuty merges the repeat.
 - **Every node holds all secrets** and the hashes of all passwords. After removing a machine you no longer trust,
-  also replace the webhooks, routing keys, other secrets and passwords.
+  also replace the webhooks, routing keys, bot tokens, other secrets and passwords.
 - A failure is confirmed by one retry, on a single node by three, before it counts.
-- Slow responses and certificate warnings above 7 days go to Slack only.
+- Slow responses and certificate warnings above 7 days go to Slack and Telegram, not to PagerDuty.
 - Checks cannot reach private, local or cloud metadata addresses unless `allow_private` lists them.
   Metadata addresses stay blocked even then.
 - Requests are not sent to a server whose certificate is invalid, and configured headers are not

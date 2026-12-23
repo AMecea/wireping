@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"wireping/internal/config"
 	"wireping/internal/state"
@@ -126,5 +128,114 @@ func TestMessages(t *testing.T) {
 	}
 	if n := len(pd.Payload.Summary); n == 0 || n > 1024 {
 		t.Errorf("summary has %d bytes, PagerDuty accepts 1024", n)
+	}
+}
+
+func TestTelegram(t *testing.T) {
+	const token = "123456:ABC-hidden_token"
+	cfg, err := config.Parse([]byte(`
+organizations:
+  - id: acme
+    destinations: [{name: phones, type: telegram, bot_token: "` + token + `", chat_id: -100200}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	refuse := func(code int, body string) (int, string) { return code, `{"ok":false,"error_code":1,` + body + `}` }
+	for name, tc := range map[string]struct {
+		answer   func(chat string) (int, string)
+		finished string
+		retryIn  time.Duration
+		chats    []string
+	}{
+		"sent":       {func(string) (int, string) { return 200, `{"ok":true,"result":{}}` }, "sent", 0, []string{"-100200"}},
+		"no network": {func(string) (int, string) { return 0, "" }, "", 5 * time.Second, []string{"-100200"}},
+		"rate limit": {func(string) (int, string) {
+			return refuse(429, `"description":"Too Many Requests: retry after 90","parameters":{"retry_after":90}`)
+		}, "", 90 * time.Second, []string{"-100200"}},
+		"wrong token":   {func(string) (int, string) { return refuse(401, `"description":"Unauthorized"`) }, "failed", 0, []string{"-100200"}},
+		"not in a chat": {func(string) (int, string) { return refuse(403, `"description":"Forbidden: bot was kicked"`) }, "failed", 0, []string{"-100200"}},
+		"a group with a new ID": {func(chat string) (int, string) {
+			if chat == "-100200" {
+				return refuse(400, `"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1001234567890}`)
+			}
+			return 200, `{"ok":true}`
+		}, "sent", 0, []string{"-100200", "-1001234567890"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := &queue{cfg: cfg}
+			s := New(q, claim)
+			var chats []string
+			s.SetTransport(transport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() != "https://api.telegram.org/bot"+token+"/sendMessage" || r.Header.Get("Content-Type") != "application/json" {
+					t.Errorf("sent to %s", r.URL)
+				}
+				var body struct {
+					Chat string `json:"chat_id"`
+				}
+				json.NewDecoder(r.Body).Decode(&body)
+				chats = append(chats, body.Chat)
+				code, answer := tc.answer(body.Chat)
+				if code == 0 {
+					return nil, errors.New("no route")
+				}
+				return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
+			}))
+			now := time.Now()
+			s.deliver(state.Note{ID: 7, Org: "acme", Destination: "phones", Payload: []byte("{}"), Created: now, Attempts: 1, Claimed: now.Add(claim)})
+			wait := time.Duration(0)
+			if !q.retryAt.IsZero() {
+				wait = q.retryAt.Sub(now).Round(time.Second)
+			}
+			if q.finished != tc.finished || wait != tc.retryIn || !slices.Equal(chats, tc.chats) {
+				t.Errorf("%q, retry in %s, sent to %v", q.finished, wait, chats)
+			}
+		})
+	}
+	if s := logs.String(); strings.Contains(s, "hidden") || !strings.Contains(s, "chat_id=-1001234567890") || !strings.Contains(s, "bot was kicked") {
+		t.Errorf("the log says:\n%s", s)
+	}
+}
+
+func TestTelegramMessages(t *testing.T) {
+	text := func(m *Message) string {
+		b, _ := json.Marshal(telegramBody(m, "@ops"))
+		var out struct {
+			Chat, Text, Mode string
+			ChatID           string `json:"chat_id"`
+			ParseMode        string `json:"parse_mode"`
+		}
+		if err := json.Unmarshal(b, &out); err != nil || out.ChatID != "@ops" || out.ParseMode != "HTML" {
+			t.Fatalf("%s: %v", b, err)
+		}
+		return out.Text
+	}
+	m := &Message{Severity: "critical", Title: "<b> & co is down", Fields: []Field{{"Reason", "got </b>@everyone"}, {"Since", "today"}}}
+	if got, want := text(m), "🔴 <b>&lt;b&gt; &amp; co is down</b>\n<b>Reason:</b> got &lt;/b&gt;@\u2060everyone\n<b>Since:</b> today"; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	m.Severity = "warning"
+	if !strings.HasPrefix(text(m), "🟡 ") {
+		t.Error("a warning looks like an outage")
+	}
+	m.Resolved = true
+	if !strings.HasPrefix(text(m), "🟢 ") {
+		t.Error("the end of an incident looks like an outage")
+	}
+	plain := strings.NewReplacer("<b>", "", "</b>", "", "&lt;", "<", "&gt;", ">", "&amp;", "&")
+	for _, long := range []string{"x", "é", "🔴", "@", "<", "&"} {
+		m := &Message{Title: strings.Repeat(long, 5000)}
+		for range 10 {
+			m.Fields = append(m.Fields, Field{"Reason", strings.Repeat(long, 5000)})
+		}
+		got := text(m)
+		if n := len(utf16.Encode([]rune(plain.Replace(got)))); n > 4096 || n < 700 || strings.Contains(got, "\ufffd") {
+			t.Errorf("%s: %d characters, Telegram accepts 4096", long, n)
+		}
 	}
 }

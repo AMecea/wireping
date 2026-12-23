@@ -59,6 +59,7 @@ func TestExportHidesWhatChecksSend(t *testing.T) {
 organizations:
   - id: acme
     secrets: {token: hidden-token}
+    destinations: [{name: phones, type: telegram, bot_token: "12:hidden-bot", chat_id: -100200}]
     checks:
       - name: Public API
         url: https://api.example.com/
@@ -73,7 +74,7 @@ organizations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := string(file); strings.Contains(s, "hidden-") || strings.Contains(s, "ff 00") || !strings.Contains(s, "Bearer ${secret:token}") || !strings.Contains(s, "Accept: text/plain") {
+	if s := string(file); strings.Contains(s, "hidden-") || strings.Contains(s, "ff 00") || !strings.Contains(s, "Bearer ${secret:token}") || !strings.Contains(s, "Accept: text/plain") || !strings.Contains(s, "chat_id: -100200") {
 		t.Errorf("exported\n%s", s)
 	}
 	if check, _, err := Fill(file, nil); err != nil {

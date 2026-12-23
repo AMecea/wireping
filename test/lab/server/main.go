@@ -1,5 +1,5 @@
-// Command server plays the outside world in the Linux tests: Slack, PagerDuty
-// and a site to check. It logs what it receives.
+// Command server plays the outside world in the Linux tests: Slack, PagerDuty,
+// Telegram and a site to check. It logs what it receives.
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -42,16 +43,16 @@ func main() {
 				Dedup  string `json:"dedup_key"`
 			}
 			json.Unmarshal(b, &m)
-			fmt.Println("GOT", r.Host, m.Text, m.Action, m.Dedup)
+			fmt.Println("GOT", r.Host, strings.ReplaceAll(m.Text, "\n", " "), m.Action, m.Dedup)
 		})}
 	log.Fatal(server.ListenAndServeTLS("", ""))
 }
 
-// certificate makes one for both services and saves it where the nodes trust it.
+// certificate makes one for these services and saves it where the nodes trust it.
 func certificate(file string) tls.Certificate {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "lab"}, IsCA: true, BasicConstraintsValid: true,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), DNSNames: []string{"hooks.slack.com", "events.pagerduty.com"}}
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), DNSNames: []string{"hooks.slack.com", "events.pagerduty.com", "api.telegram.org"}}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, key.Public(), key)
 	if err != nil {
 		log.Fatal(err)

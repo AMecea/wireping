@@ -1,4 +1,4 @@
-// Package notify delivers queued notifications to Slack and PagerDuty.
+// Package notify delivers queued notifications to Slack, PagerDuty and Telegram.
 package notify
 
 import (
@@ -164,13 +164,32 @@ type retryAfter struct {
 
 func (e *retryAfter) Error() string { return e.reason }
 
+// moved means that a Telegram group has got a new ID, which happens when some
+// of its settings change. The old one never works again.
+type moved struct {
+	reason string
+	chat   int64
+}
+
+func (e *moved) Error() string { return e.reason }
+
 func (s *Sender) send(d *config.Destination, payload []byte) error {
 	var m Message
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return &permanent{err.Error()}
 	}
-	if d.Type == config.DestSlack {
+	switch d.Type {
+	case config.DestSlack:
 		return s.post(d.URL, slackBody(&m))
+	case config.DestTelegram:
+		to := "https://api.telegram.org/bot" + d.BotToken + "/sendMessage"
+		err := s.post(to, telegramBody(&m, d.ChatID))
+		var new *moved
+		if errors.As(err, &new) {
+			slog.Warn("a Telegram group has a new chat_id, change it in the configuration", "destination", d.Name, "chat_id", new.chat)
+			err = s.post(to, telegramBody(&m, strconv.FormatInt(new.chat, 10)))
+		}
+		return err
 	}
 	return s.post(pagerDutyURL[d.Region], pagerDutyBody(&m, d.RoutingKey))
 }
@@ -182,7 +201,7 @@ func (s *Sender) post(to string, body any) error {
 	}
 	res, err := s.client.Post(to, "application/json", bytes.NewReader(b))
 	if err != nil {
-		// url.Error prints the address, and a Slack address is a secret.
+		// url.Error prints the address, and those of Slack and Telegram are secret.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
@@ -190,14 +209,24 @@ func (s *Sender) post(to string, body any) error {
 		return err
 	}
 	defer res.Body.Close()
-	reply, _ := io.ReadAll(io.LimitReader(res.Body, 200))
+	reply, _ := io.ReadAll(io.LimitReader(res.Body, 1000))
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		return nil
 	}
-	reason := fmt.Sprintf("status %d: %s", res.StatusCode, strings.ToValidUTF8(string(reply), "?"))
+	var telegram struct {
+		Parameters struct {
+			RetryAfter int   `json:"retry_after"`
+			NewChat    int64 `json:"migrate_to_chat_id"`
+		}
+	}
+	json.Unmarshal(reply, &telegram) // the others do not answer like this
+	reason := fmt.Sprintf("status %d: %s", res.StatusCode, strings.ToValidUTF8(string(reply[:min(len(reply), 200)]), "?"))
 	switch {
+	case telegram.Parameters.NewChat != 0:
+		return &moved{reason, telegram.Parameters.NewChat}
 	case res.StatusCode == http.StatusTooManyRequests:
 		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+		seconds = max(seconds, telegram.Parameters.RetryAfter)
 		return &retryAfter{reason, time.Duration(min(max(seconds, 0), 3600)) * time.Second}
 	case res.StatusCode >= 500 || res.StatusCode == http.StatusRequestTimeout:
 		return errors.New(reason)
@@ -205,7 +234,8 @@ func (s *Sender) post(to string, body any) error {
 	return &permanent{reason}
 }
 
-var slackEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+// escape is what Slack and the HTML of Telegram need.
+var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func slackBody(m *Message) any {
 	icon, color := ":red_circle:", "#d0021b"
@@ -217,15 +247,40 @@ func slackBody(m *Message) any {
 	}
 	var lines []string
 	for _, f := range m.Fields {
-		lines = append(lines, "*"+f.Name+":* "+slackEscape.Replace(f.Value))
+		lines = append(lines, "*"+f.Name+":* "+escape.Replace(f.Value))
 	}
 	return map[string]any{
-		"text":         icon + " *" + slackEscape.Replace(m.Title) + "*",
+		"text":         icon + " *" + escape.Replace(m.Title) + "*",
 		"unfurl_links": false,
 		"attachments": []any{map[string]any{
 			"color": color, "text": strings.Join(lines, "\n"), "mrkdwn_in": []string{"text"}, "ts": m.At.Unix(),
 		}},
 	}
+}
+
+func telegramBody(m *Message, chat string) any {
+	icon := "🔴"
+	switch {
+	case m.Resolved:
+		icon = "🟢"
+	case m.Severity == "warning":
+		icon = "🟡"
+	}
+	left := 3000 // bytes of values: Telegram refuses more than 4096 characters
+	cut := func(s string, most int) string {
+		// Otherwise the answer of a watched site could call people by their @name.
+		s = strings.ReplaceAll(s, "@", "@\u2060")
+		if most = min(most, left); len(s) > most {
+			s = strings.ToValidUTF8(s[:most], "") + "…"
+		}
+		left -= min(len(s), left)
+		return escape.Replace(s)
+	}
+	text := icon + " <b>" + cut(m.Title, 500) + "</b>"
+	for _, f := range m.Fields {
+		text += "\n<b>" + f.Name + ":</b> " + cut(f.Value, 1000)
+	}
+	return map[string]any{"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": map[string]bool{"is_disabled": true}}
 }
 
 func pagerDutyBody(m *Message, key string) any {

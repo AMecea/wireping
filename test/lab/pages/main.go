@@ -93,7 +93,7 @@ func serve(ca string) {
 		c, key := certificate(root, rootKey, s.host, s.left)
 		byHost[s.host] = &tls.Certificate{Certificate: [][]byte{c.Raw}, PrivateKey: key}
 	}
-	for _, name := range []string{"hooks.slack.com", "events.pagerduty.com"} {
+	for _, name := range []string{"hooks.slack.com", "events.pagerduty.com", "api.telegram.org"} {
 		c, key := certificate(root, rootKey, name, 90*day)
 		byHost[name] = &tls.Certificate{Certificate: [][]byte{c.Raw}, PrivateKey: key}
 	}

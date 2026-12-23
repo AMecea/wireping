@@ -38,7 +38,7 @@ func (o *Org) Hides(drafts ...*Check) Hider {
 		add(v)
 	}
 	for _, d := range o.Destinations {
-		add(d.URL, d.RoutingKey)
+		add(d.URL, d.RoutingKey, d.BotToken)
 		if u, err := url.Parse(d.URL); err == nil {
 			add(strings.TrimPrefix(u.Path, "/"), u.RawQuery)
 		}
