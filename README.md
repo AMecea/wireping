@@ -7,20 +7,25 @@ Uptime and certificate monitoring, on one machine or on several that watch toget
 before anyone is alerted, so one node's bad connection does not wake you up, and the others carry on when
 a node stops.
 
+![The dashboard: checks with their state, response times and certificates](docs/images/dashboard.png)
+
+*The dashboard of three nodes in the test lab, checking example targets with generated history.*
+
 ![Output of wireping status: four nodes, five checks, two open alerts](docs/images/status.png)
 
-*Real output from the test lab: four nodes on a simulated internet, checking example targets.*
+*`wireping status` in the test lab: four nodes on a simulated internet, checking example targets.*
 
 - **Checks:** websites and APIs, TCP and UDP services, TLS certificates and ping. A check can require a
   status, headers, text, JSON values, a reply and a maximum response time.
 - **Alerts:** Slack and PagerDuty, chosen for each check or by tag.
+- **Dashboard:** response times for up to a year, certificates, incidents and nodes, on every node. Admins
+  edit checks, test them from all nodes before saving, and invite people.
 - **No other services:** one program per node, with no database server and no message queue.
 - **Its own private network:** nodes connect over built-in WireGuard. Only the first needs open ports.
-- **Several organizations:** each has its own checks, secrets and alert destinations.
+- **Several organizations:** each has its own checks, secrets, alert destinations and people.
 
-**What works today** are the checks, the alerts and the cluster, all used from the command line. Users,
-Google sign-in and the web dashboard do not exist yet. The full design is in `docs/plan/index.html`, and
-the dashboard shown there is a mock-up.
+**Not built yet** are Google sign-in and two-step codes. People sign in with a user name and a password, and
+the dashboard is only served on the machine itself. The full design is in `docs/plan/index.html`.
 
 ## How nodes vote
 
@@ -91,6 +96,9 @@ after all nodes have it: until then the configuration is refused. A node that wa
 and comes back with the older version cannot read it. It then runs no checks, and sends no alerts if it
 becomes the leader, so update it right away.
 
+The first account and the first change in the dashboard also need all nodes updated and online. After that,
+older versions cannot join, and no node may go back to one.
+
 ## Run a single node
 
 ```sh
@@ -106,6 +114,71 @@ bin/wireping run                           # run everything, restart it after a 
 As a service on a server: `install.sh`, `wireping init -name master` without `-public`, then
 `wireping apply -config wireping.yaml`. WireGuard is not started. Later,
 `wireping mode cluster -public HOST` turns the node into the first of a cluster and keeps its data.
+
+## The dashboard
+
+Every node serves the same dashboard, on its own machine only, at `127.0.0.1:8080`. Create the first account
+on any node. The command asks for the password, which needs at least 12 characters:
+
+```sh
+wireping user add ana -platform                          # an admin of everything
+wireping user add vic -org acme -role viewer             # or somebody of one organization
+```
+
+Then open a tunnel from your computer, and <http://localhost:8080>:
+
+```sh
+ssh -L 8080:127.0.0.1:8080 you@a-node
+```
+
+**People.** Viewers see their organization. Admins also change its checks, tags, secrets, alert destinations and
+people. Platform admins do so everywhere, and only they set limits and the internal networks that checks may
+reach. New people get a link from the Members page, which works once and for 7 days. Disabling somebody, or
+changing their password or role, ends their sessions on all connected nodes within seconds. You sign in on each
+node separately, for at most 12 hours. The audit log shows who changed what, without the values.
+
+**From the server.** `wireping user password`, `disable`, `enable`, `remove` and `list` work on every node, also when
+nobody can sign in. In scripts, they read the password from standard input. Accounts and the dashboard's changes are
+in the shared state, so they work without the master, but changing them needs a majority.
+
+**Files and the dashboard** change the same configuration, and accounts are never in a file:
+
+- `wireping apply` refuses a file if somebody changed something in the dashboard since the last `apply`.
+- `wireping config` prints the current configuration for `apply`, with all changes. Secrets are written as
+  `${saved:...}` and stay as they are. The comments of your file are lost.
+- `wireping apply -force` uses your file as it is, and undoes the changes from the dashboard.
+- A single node with `run -config` keeps the changes from the dashboard after a restart, and warns that it does not
+  use the file.
+
+**Without a tunnel**, put a reverse proxy with HTTPS on the same machine, and tell the node its address with
+`-dashboard-url https://status.example.com:8443`. For the systemd service, use `systemctl edit wireping`:
+
+```ini
+[Service]
+Environment=WIREPING_DASHBOARD_URL=https://status.example.com:8443
+```
+
+The proxy must pass on the `Host` header and set `X-Forwarded-For` to the visitor's address, on which the limits for
+wrong passwords depend. Port 443 is only free for it on nodes without a public address, because new nodes join there.
+With Caddy, this is all it needs:
+
+```
+status.example.com:8443 {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+`-dashboard 127.0.0.1:9090` or `WIREPING_DASHBOARD` changes the port, and `off` turns the dashboard off. Addresses
+that other machines can reach are refused.
+
+**Worth knowing:**
+
+- Response times are stored on the node that measured them. The dashboard collects them from all nodes, and says
+  which ones are missing.
+- Nobody can read a saved secret, webhook address, header or body again. But an admin can use a secret in a
+  new check, and so send it to a server of their own. Only make people admins whom you trust with the secrets.
+- After several wrong passwords, a person has to wait a little: seconds, not hours, so that strangers cannot lock
+  others out. A browser that somebody signed in with before has a limit of its own.
 
 ## Run in containers
 
@@ -123,6 +196,10 @@ docker run -d --name wireping --restart unless-stopped --read-only --tmpfs /tmp 
 
 docker exec wireping wireping status
 ```
+
+For the dashboard, add `--network host`, on Linux. Without it, the port exists only inside the container.
+Publishing it with `-p` does not work, because WirePing does not listen on addresses that others can reach.
+With `compose.yaml`, the dashboard is not reachable from outside the container yet.
 
 **A cluster**, with [compose.yaml](compose.yaml) on every machine and the same open ports as above:
 
@@ -243,8 +320,8 @@ sysctl -p /etc/sysctl.d/90-ping.conf
   joins, and UDP 51820 open.
 - **An alert can repeat on Slack**, if the leader dies after sending and before recording it. PagerDuty
   merges the repeat.
-- **Every node holds all secrets.** After removing a machine you no longer trust, also replace the
-  webhooks, routing keys and other secrets it knew.
+- **Every node holds all secrets** and the hashes of all passwords. After removing a machine you no longer trust,
+  also replace the webhooks, routing keys, other secrets and passwords.
 - A failure is confirmed by one retry, on a single node by three, before it counts.
 - Slow responses and certificate warnings above 7 days go to Slack only.
 - Checks cannot reach private, local or cloud metadata addresses unless `allow_private` lists them.
@@ -263,12 +340,16 @@ protection, and the tests below try to break them.
 ## Test
 
 ```sh
-./scripts/check.sh                        # format, vet, tests with race detector, known vulnerabilities
+./scripts/check.sh                        # format, vet, tests with race detector, known vulnerabilities, dashboard
 ./test/lab/network.sh direct              # needs Docker: two nodes behind routers, the master dies
 ./test/lab/network.sh relay               # the same with routers that prevent direct connections
 ./test/lab/sandbox.sh                     # attacks from inside the restricted process, under systemd
 ./test/lab/install.sh dist/FILE.tar.gz    # the steps above on two machines, with a Linux archive
+./test/lab/pages.sh up                    # three nodes with a year of history, to look at the dashboard
 ```
+
+The dashboard is compiled into the program, and the result is in the repository. Only changing it needs Node.js:
+see [web/README.md](web/README.md).
 
 ## License
 

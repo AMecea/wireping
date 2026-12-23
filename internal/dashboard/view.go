@@ -546,7 +546,7 @@ func (s *server) nodes(c *call) (any, error) {
 	single := st.Network == cluster.NetworkSingle
 	voters, online := 0, 0
 	for _, n := range st.Nodes {
-		v := nodeView{Name: n.Name, Role: "standby", Online: n.Online, Known: st.Leader != "", Version: cmp.Or(n.Running, n.Version), This: n.Name == st.Node, Joined: unix(n.Joined)}
+		v := nodeView{Name: n.Name, Role: "standby", Online: n.Online, Known: st.Leader != "", Version: n.Running, This: n.Name == st.Node, Joined: unix(n.Joined)}
 		if n.Voter {
 			v.Role = "voter"
 			voters++
