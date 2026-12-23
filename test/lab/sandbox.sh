@@ -30,7 +30,7 @@ until_ok() {
 	echo "ok: $what"
 }
 docker cp -q "$tmp/." "$p:/root/wireping"
-until_ok "systemd is up" 30 on systemctl is-system-running --wait --quiet || true
+until_ok "systemd is up" 30 on sh -c 'systemctl is-system-running | grep -qE "running|degraded"' # its login prompt can fail here
 on sh -c 'mkdir -p /home/admin && echo secret > /home/admin/secret && chmod 755 /home/admin'
 on /root/wireping/install.sh
 until_ok "network process runs in its sandbox" 15 on systemctl is-active wireping-net

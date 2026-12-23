@@ -26,7 +26,7 @@ async function signIn(page, n, name) {
   await page.getByRole('heading', { name: /^(Overview|Organizations)$/ }).waitFor()
 }
 
-/** visit opens a link that was made on another node, which learns of it within a second.
+/** visit opens a link that was made or used on another node, which learns of it within a second.
  * Asking again and again would count as guessing. */
 async function visit(page, link) {
   await new Promise((r) => setTimeout(r, 1_500))
@@ -210,7 +210,7 @@ try {
     await sees(page, 'Acme Retail', 'Globex')
     await may(page, 'globex', 'viewer')
     await may(page, 'acme', 'viewer')
-    await vera.goto(link.replace(node(3), node(2)))
+    await visit(vera, link.replace(node(3), node(2)))
     await vera.getByText('this invitation is not valid').waitFor()
   })
   await step('somebody else who is signed in can sign out on the link first', async () => {
