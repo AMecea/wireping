@@ -188,7 +188,7 @@ func limitMemory(mb int64) {
 }
 
 func run(o *options) error {
-	limitMemory(65) // with the private network, a machine needs less than 100 MB
+	limitMemory(50) // with the program itself and the private network, a machine needs less than 100 MB
 	web := dashboard.Options{Address: o.dashboard, External: o.dashboardURL, Version: version}
 	if o.dashboard != "off" {
 		if err := web.Check(); err != nil {
