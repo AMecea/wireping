@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -564,12 +565,7 @@ func TestSingleNodeBecomesACluster(t *testing.T) {
 	site.down.Store(true)
 	l.eventually("alert", func() bool { return l.box.count("slack", "Shop is down") == 1 })
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	free.Close()
-	public := Public{"127.0.0.1", free.Addr().String()}
+	public := Public{"127.0.0.1", freeAddress()}
 	if err := m.node.openUp(l.soon(), public); err != nil {
 		t.Fatal(err)
 	}
@@ -596,6 +592,55 @@ func TestSingleNodeBecomesACluster(t *testing.T) {
 	l.eventually("recovery", func() bool { return l.box.count("slack", "Shop is up again") == 1 })
 	if n := l.box.count("slack", "Shop is down"); n != 1 {
 		t.Errorf("%d alerts", n)
+	}
+}
+
+// Until a single node that became a cluster has its key in the log, a new node
+// would get a member list with which it can never connect.
+func TestJoiningWaitsForTheKey(t *testing.T) {
+	t.Parallel()
+	l := &lab{T: t, box: &inbox{}, hub: &hub{ports: map[netip.Addr]*port{}, cut: map[string]bool{}}, nodes: map[string]*machine{}}
+	m := l.machine("alone")
+	network := m.port
+	m.port = nil
+	if err := Init(m.dir, "alone", NetworkSingle, Public{}); err != nil {
+		t.Fatal(err)
+	}
+	l.run(m)
+	defer m.stop()
+	l.eventually("it is set up", func() bool { return m.node.openUp(l.soon(), Public{"127.0.0.1", "127.0.0.1:1"}) == nil })
+	if <-m.node.stopped; !errors.Is(m.stop(), ErrRestart) {
+		t.Fatal("it did not restart")
+	}
+	m.port = network
+	n, err := Open(l.options(m)) // and not Run, which would add the key
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.close()
+	if _, err := n.Do(l.soon(), &state.Command{Op: state.OpToken, Token: pki.HashSecret("secret"), Until: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan *joinReply, 1)
+	go func() {
+		pub, _, _ := ed25519.GenerateKey(nil)
+		r, err := n.admit(l.soon(), joinRequest{Secret: "secret", Name: "two", Key: newWGKey(), PublicKey: pub, Version: "test", Format: config.Format})
+		if err != nil {
+			t.Error(err)
+		}
+		got <- r
+	}()
+	l.eventually("two is in the log", func() bool { return len(n.members()) == 2 })
+	select {
+	case r := <-got:
+		t.Fatalf("it joined with the members %+v", r)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := n.link(l.soon()); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; r != nil && r.Members.Nodes[n.id.ID].Key != network.keys.Active {
+		t.Errorf("the members are %+v", r.Members)
 	}
 }
 

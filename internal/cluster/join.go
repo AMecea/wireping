@@ -131,8 +131,15 @@ func (n *Node) admit(ctx context.Context, r joinRequest) (*joinReply, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Wait for the change to arrive here too, so that the reply is complete.
-	for _, ok := n.members()[res.Node.ID]; !ok; _, ok = n.members()[res.Node.ID] {
+	// Wait for the change to arrive here too, so that the reply is complete. A single
+	// node that has just become a cluster also has to add its own key first: without
+	// it, the new node could never connect, and so not hear of the key later.
+	complete := func() bool {
+		all := n.members()
+		_, ok := all[res.Node.ID]
+		return ok && all[n.id.ID].Key != ""
+	}
+	for !complete() {
 		select {
 		case <-ctx.Done():
 			return nil, errors.New("timeout, remove the node and join again")

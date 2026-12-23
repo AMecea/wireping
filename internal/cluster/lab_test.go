@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,7 +284,13 @@ func (l *lab) run(m *machine) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- n.Run(ctx) }()
+	go func() {
+		err := n.Run(ctx)
+		if err != nil && !errors.Is(err, ErrRestart) && !errors.Is(err, ErrRemoved) {
+			slog.Error("a node ended", "node", m.name, "error", err)
+		}
+		done <- err
+	}()
 	var once sync.Once
 	var result error
 	m.node = n
@@ -294,18 +303,28 @@ func (l *lab) machine(name string) *machine {
 	return m
 }
 
+var lastPort atomic.Uint32
+
+func init() { lastPort.Store(mathrand.Uint32N(20_000)) }
+
+// freeAddress returns one to listen on later. Ports that systems hand out for
+// port 0 and for connections are higher, so no other test takes it meanwhile.
+func freeAddress() string {
+	for {
+		address := fmt.Sprintf("127.0.0.1:%d", 10_000+lastPort.Add(1)%20_000)
+		if l, err := net.Listen("tcp", address); err == nil {
+			l.Close()
+			return address
+		}
+	}
+}
+
 // newLab starts a cluster. The first node is public, and so are those with a "+".
 func newLab(t *testing.T, names ...string) *lab {
 	t.Helper()
 	l := &lab{T: t, hub: &hub{ports: map[netip.Addr]*port{}, cut: map[string]bool{}}, box: &inbox{}, nodes: map[string]*machine{}}
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := free.Addr().String()
-	free.Close()
 	first := l.machine(names[0])
-	if err := Init(first.dir, names[0], NetworkWireGuard, Public{"127.0.0.1", listen}); err != nil {
+	if err := Init(first.dir, names[0], NetworkWireGuard, Public{"127.0.0.1", freeAddress()}); err != nil {
 		t.Fatal(err)
 	}
 	l.run(first)
