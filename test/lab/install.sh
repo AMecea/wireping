@@ -62,6 +62,13 @@ page='curl -fsS -b /tmp/cookies http://127.0.0.1:8080/api/organizations/acme/ove
 [ "$(on 1 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/organizations/acme/overview')" = 401 ] || fail "the dashboard shows something without sign-in"
 until_ok "after signing in, it shows the checks" 10 1 "$sign_in && $page | grep -q Gateway"
 
+# An assistant: through its own account, and as the service's user.
+on 1 'head -c 18 /dev/urandom | base64 | wireping user add claude -org acme -role viewer'
+ask='{ echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"lab\",\"version\":\"1\"}}}"; echo "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"; echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_checks\",\"arguments\":{}}}"; sleep 1; }'
+until_ok "an assistant sees the checks" 10 1 "$ask | setpriv --reuid wireping --regid wireping --init-groups wireping mcp -user claude | grep -q Gateway"
+on 1 'wireping user disable claude'
+on 1 "$ask | wireping mcp -user claude" >/dev/null 2>&1 && fail "a disabled assistant still gets in"
+
 on 1 "wireping mode cluster -public $address"
 until_ok "it became a cluster and kept its data" 30 1 'wireping status | grep -qE "acme/gateway +up"'
 command=$(on 1 'wireping token' | grep -o 'wireping join.*')

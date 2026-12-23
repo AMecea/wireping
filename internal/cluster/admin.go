@@ -19,8 +19,9 @@ import (
 const adminSocket = "admin.sock"
 
 // Admin serves the command line until ctx ends. The socket is in the data
-// directory, which only the node's own user and root can enter.
-func (n *Node) Admin(ctx context.Context) error {
+// directory, which only the node's own user and root can enter. Requests below
+// /api/ go to people, who are accounts that the command line acts as.
+func (n *Node) Admin(ctx context.Context, people http.Handler) error {
 	path := filepath.Join(n.opt.Dir, adminSocket)
 	os.Remove(path) // left over from a crash, the lock shows that nobody uses it
 	l, err := net.Listen("unix", path)
@@ -53,6 +54,7 @@ func (n *Node) Admin(ctx context.Context) error {
 	handle(mux, "POST /remove", func(ctx context.Context, name string) (any, error) { return nil, n.Remove(ctx, name) })
 	handle(mux, "POST /rotate", func(ctx context.Context, name string) (any, error) { return nil, n.RotateKey(ctx, name) })
 	handle(mux, "POST /public", func(ctx context.Context, p Public) (any, error) { return nil, n.openUp(ctx, p) })
+	mux.Handle("/api/", people)
 	s := &http.Server{Handler: mux, ErrorLog: quiet, ReadHeaderTimeout: 10 * time.Second}
 	stop := context.AfterFunc(ctx, func() { s.Close() })
 	defer stop()
@@ -62,23 +64,48 @@ func (n *Node) Admin(ctx context.Context) error {
 	return nil
 }
 
+// Client connects to the node that runs on dir, whatever host a request names.
+func Client(dir string, timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "unix", filepath.Join(dir, adminSocket))
+		var opErr *net.OpError
+		if errors.As(err, &opErr) {
+			err = notRunning{dir, opErr.Err}
+		}
+		return c, err
+	}}}
+}
+
+type notRunning struct {
+	dir string
+	err error
+}
+
+func (e notRunning) Error() string {
+	return fmt.Sprintf("WirePing is not running on %s (%v)", e.dir, e.err)
+}
+func (e notRunning) Unwrap() error { return e.err }
+
+// Plain removes the address that Go adds to an error, which means nothing for a socket.
+func Plain(err error) error {
+	var e notRunning
+	if errors.As(err, &e) {
+		return e
+	}
+	return err
+}
+
 // Call sends a request to the node that runs on dir.
 func Call(dir, path string, in, out any) error {
-	client := &http.Client{Timeout: 35 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", filepath.Join(dir, adminSocket))
-	}}}
-	defer client.CloseIdleConnections()
+	client := Client(dir, 35*time.Second)
 	b, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
 	res, err := client.Post("http://node"+path, "application/json", bytes.NewReader(b))
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return fmt.Errorf("WirePing is not running on %s (%w)", dir, opErr.Err)
-	} else if err != nil {
-		return err
+	if err != nil {
+		return Plain(err)
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)

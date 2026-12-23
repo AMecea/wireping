@@ -20,6 +20,7 @@ a node stops.
 - **Alerts:** Slack and PagerDuty, chosen for each check or by tag.
 - **Dashboard:** response times for up to a year, certificates, incidents and nodes, on every node. Admins
   edit checks, test them from all nodes before saving, and invite people.
+- **AI assistants:** Claude and others can look at checks and incidents, and change checks if you let them.
 - **No other services:** one program per node, with no database server and no message queue.
 - **Its own private network:** nodes connect over built-in WireGuard. Only the first needs open ports.
 - **Several organizations:** each has its own checks, secrets, alert destinations and people.
@@ -199,6 +200,43 @@ that other machines can reach are refused.
   of its own can still show it: send secrets only to servers that you trust.
 - One organization can have 500 members and 256 KB of settings. The audit log keeps 2,000 entries, and when it is
   full, the organization with the most entries loses its oldest one.
+
+## AI assistants
+
+`wireping mcp` is a server for the [Model Context Protocol](https://modelcontextprotocol.io). An assistant can then
+answer questions such as "what was down last night, and is it still slow?". It uses an account of its own, so you
+decide what it sees as for a person, the audit log shows what it did, and `wireping user disable claude` stops it at
+once. Create the account on any node, with a password that nobody needs to know:
+
+```sh
+openssl rand -base64 24 | wireping user add claude -org acme -role viewer
+```
+
+The assistant starts the server through SSH, so no port is opened. Allow your user on that node this one command,
+with `visudo -f /etc/sudoers.d/wireping-mcp`:
+
+```
+you ALL=(wireping) NOPASSWD: /usr/local/bin/wireping mcp -user claude
+```
+
+Then add it on your computer, here for Claude Code:
+
+```sh
+claude mcp add wireping -- ssh you@a-node sudo -n -u wireping wireping mcp -user claude
+```
+
+SSH must work without asking for anything. In containers, the command after `ssh you@a-node` is
+`docker compose exec -T node wireping mcp -user claude`, in the directory of `compose.yaml`.
+
+| Tools | For |
+|---|---|
+| `list_organizations`, `list_checks`, `get_check`, `list_incidents`, `list_nodes` | viewers and admins |
+| `test_check`, `save_check`, `remove_check` | admins |
+
+**Prefer a viewer.** Errors that the assistant reads can contain text from the sites you watch, and a hostile one
+could try to give it orders. As an admin it could then change or delete checks. It cannot read saved secrets or send
+them to another address, and has no tools for people, secrets, alert destinations or nodes. This only holds for
+assistants that are limited to these tools: one that can also use your terminal can do what you can do there.
 
 ## Run in containers
 

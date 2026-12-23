@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"wireping/internal/cluster"
 	"wireping/internal/config"
+	"wireping/internal/limit"
 	"wireping/internal/password"
 	"wireping/internal/state"
 )
@@ -55,6 +57,7 @@ type route struct {
 	pattern  string
 	need     access
 	platform bool // also works for the platform's own organization
+	local    bool // also for accounts that the command line acts as
 	do       func(*call) (any, error)
 }
 
@@ -62,58 +65,96 @@ const inOrg = "/api/organizations/{org}/"
 
 func (s *server) list() []route {
 	return []route{
-		{"GET /api/me", anybody, false, s.me},
-		{"POST /api/sign-in", anybody, false, s.signIn},
-		{"POST /api/sign-out", anybody, false, s.signOut},
-		{"POST /api/invitation", anybody, false, s.invitation},
-		{"POST /api/invitation/accept", anybody, false, s.accept},
-		{"POST /api/password", person, false, s.changePassword},
+		{"GET /api/me", anybody, false, true, s.me},
+		{"POST /api/sign-in", anybody, false, false, s.signIn},
+		{"POST /api/sign-out", anybody, false, false, s.signOut},
+		{"POST /api/invitation", anybody, false, false, s.invitation},
+		{"POST /api/invitation/accept", anybody, false, false, s.accept},
+		{"POST /api/password", person, false, false, s.changePassword},
 
-		{"GET " + inOrg + "overview", viewer, false, s.overview},
-		{"GET " + inOrg + "checks/{check}", viewer, false, s.check},
-		{"GET " + inOrg + "incidents", viewer, true, s.incidents},
-		{"GET " + inOrg + "nodes", viewer, true, s.nodes},
-		{"GET " + inOrg + "events", viewer, true, s.events},
+		{"GET " + inOrg + "overview", viewer, false, true, s.overview},
+		{"GET " + inOrg + "checks/{check}", viewer, false, true, s.check},
+		{"GET " + inOrg + "incidents", viewer, true, true, s.incidents},
+		{"GET " + inOrg + "nodes", viewer, true, true, s.nodes},
+		{"GET " + inOrg + "events", viewer, true, false, s.events},
 
-		{"GET " + inOrg + "checks/{check}/form", admin, false, s.form},
-		{"POST " + inOrg + "edit", admin, true, s.edit},
-		{"POST " + inOrg + "test", admin, false, s.test},
-		{"GET " + inOrg + "settings", admin, true, s.settings},
-		{"GET " + inOrg + "audit", admin, true, s.audit},
-		{"GET " + inOrg + "members", admin, true, s.members},
-		{"PUT " + inOrg + "members/{user}", admin, true, s.setMember},
-		{"DELETE " + inOrg + "members/{user}", admin, true, s.removeMember},
-		{"POST " + inOrg + "invitations", admin, true, s.invite},
-		{"DELETE " + inOrg + "invitations/{invitation}", admin, true, s.uninvite},
+		{"GET " + inOrg + "checks/{check}/form", admin, false, true, s.form},
+		{"POST " + inOrg + "edit", admin, true, true, s.edit},
+		{"POST " + inOrg + "test", admin, false, true, s.test},
+		{"GET " + inOrg + "settings", admin, true, false, s.settings},
+		{"GET " + inOrg + "audit", admin, true, false, s.audit},
+		{"GET " + inOrg + "members", admin, true, false, s.members},
+		{"PUT " + inOrg + "members/{user}", admin, true, false, s.setMember},
+		{"DELETE " + inOrg + "members/{user}", admin, true, false, s.removeMember},
+		{"POST " + inOrg + "invitations", admin, true, false, s.invite},
+		{"DELETE " + inOrg + "invitations/{invitation}", admin, true, false, s.uninvite},
 	}
 }
 
 func (s *server) api() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, rt := range s.list() {
-		mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) {
-			c := &call{w: w, r: r, org: r.PathValue("org")}
-			if err := s.admit(c, rt); err != nil {
-				s.refuse(c, err)
-				return
+		s.add(mux, rt, func(c *call) error {
+			if token := s.token(c.r); token != "" {
+				c.actor, c.user, _ = s.sessions.find(token)
 			}
-			out, err := rt.do(c)
-			if err != nil {
-				s.refuse(c, err)
-			} else if out != streamed {
-				reply(w, r, out)
-			}
+			return nil
 		})
 	}
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusNotFound, errNotFound.Error()) })
+	mux.HandleFunc("/api/", notFound)
 	return mux
+}
+
+func notFound(w http.ResponseWriter, _ *http.Request) {
+	fail(w, http.StatusNotFound, errNotFound.Error())
+}
+
+// ActAs is the header with the account that a request to Local is for.
+const ActAs = "Wireping-User"
+
+// Local serves the command line of this machine, which may act as any account.
+// What that account may do is decided as for a browser. Sessions, passwords and
+// members are not part of it.
+func Local(n *cluster.Node, version string) http.Handler {
+	s := &server{node: n, opt: Options{Version: version}, cache: newCache(), changes: limit.New(60, 2*time.Second)}
+	mux := http.NewServeMux()
+	for _, rt := range s.list() {
+		if rt.local {
+			s.add(mux, rt, func(c *call) (err error) {
+				if c.actor, err = n.Acting(c.r.Header.Get(ActAs)); err == nil {
+					c.user, err = n.Who(c.actor)
+				}
+				return err
+			})
+		}
+	}
+	mux.HandleFunc("/api/", notFound)
+	return mux
+}
+
+// add serves a route. The function who finds out who asks.
+func (s *server) add(mux *http.ServeMux, rt route, who func(*call) error) {
+	mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) {
+		c := &call{w: w, r: r, org: r.PathValue("org")}
+		err := who(c)
+		if err == nil {
+			err = s.admit(c, rt)
+		}
+		if err != nil {
+			s.refuse(c, err)
+			return
+		}
+		out, err := rt.do(c)
+		if err != nil {
+			s.refuse(c, err)
+		} else if out != streamed {
+			reply(w, r, out)
+		}
+	})
 }
 
 // admit decides whether a request may go on.
 func (s *server) admit(c *call, rt route) error {
-	if token := s.token(c.r); token != "" {
-		c.actor, c.user, _ = s.sessions.find(token)
-	}
 	if rt.need == anybody {
 		return nil
 	}

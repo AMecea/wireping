@@ -96,7 +96,7 @@ func newSite(t *testing.T, opt Options) *site {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- n.Run(ctx) }()
-	go n.Admin(ctx)
+	go n.Admin(ctx, Local(n, "test"))
 	t.Cleanup(func() { cancel(); <-done })
 	soon, end := context.WithTimeout(ctx, 20*time.Second)
 	t.Cleanup(end)
@@ -759,5 +759,51 @@ func TestTooManyChanges(t *testing.T) {
 	}
 	if a := s.as("glo").send("POST", "/api/organizations/globex/edit", `{"name": "Mine"}`); a.status != 204 {
 		t.Errorf("somebody else: %+v", a)
+	}
+}
+
+// The command line acts as an account without its password, but only for what
+// an assistant needs.
+func TestLocal(t *testing.T) {
+	s := newSite(t, Options{})
+	local := httptest.NewServer(Local(s.node, "test"))
+	defer local.Close()
+	ask := func(user, method, path string) int {
+		r, _ := http.NewRequest(method, local.URL+path, strings.NewReader("{}"))
+		if user != "" {
+			r.Header.Set(ActAs, user)
+		}
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for _, rt := range s.srv.list() {
+		method, path, _ := strings.Cut(rt.pattern, " ")
+		path = strings.NewReplacer("{org}", "acme", "{check}", "shop", "{user}", s.ids["vic"], "{invitation}", "x").Replace(path)
+		if got := ask("root", method, path); !rt.local && got != 404 && got != 405 {
+			t.Errorf("%s works: %d", rt.pattern, got)
+		} else if rt.local && (got == 404 || got == 405) {
+			t.Errorf("%s does not work: %d", rt.pattern, got)
+		}
+		if !rt.local {
+			continue
+		}
+		for _, user := range []string{"", "nobody", "off"} {
+			if user == "off" && rt.need == anybody {
+				s.disable("off")
+			}
+			if got := ask(user, method, path); got < 400 {
+				t.Errorf("%s works for %q: %d", rt.pattern, user, got)
+			}
+		}
+		if got := ask("vic", method, path); rt.need == admin && got != 403 {
+			t.Errorf("%s for a viewer: %d", rt.pattern, got)
+		}
+		if got := ask("glo", method, path); rt.need >= viewer && got != 404 {
+			t.Errorf("%s for another organization: %d", rt.pattern, got)
+		}
 	}
 }

@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/term"
 
+	"wireping/internal/assistant"
 	"wireping/internal/cluster"
 	"wireping/internal/config"
 	"wireping/internal/dashboard"
@@ -61,6 +62,10 @@ People who use the dashboard:
   user disable|enable|remove NAME
   user list
 
+AI assistants:
+  mcp -user NAME             serve one over standard input and output (Model
+                             Context Protocol), with the rights of this account
+
 Anywhere:
   status                     show nodes, checks and open problems
   validate -config FILE      check a configuration file
@@ -83,7 +88,7 @@ var version = "dev" // set when building a release
 
 type options struct {
 	config, data, name, public, listen, socket string
-	dashboard, dashboardURL, org, role         string
+	dashboard, dashboardURL, org, role, user   string
 	port                                       int
 	platform, force                            bool
 	args                                       []string
@@ -96,7 +101,7 @@ func main() {
 	}
 	commands := map[string]func(*options) error{
 		"run": run, "net": network, "init": create, "join": join, "token": token, "apply": apply, "node": node, "mode": mode,
-		"config": show, "user": users, "status": status, "validate": validate, "test": test,
+		"config": show, "user": users, "mcp": assist, "status": status, "validate": validate, "test": test,
 		"version": func(*options) error { fmt.Println(version); return nil },
 	}
 	command, ok := commands[os.Args[1]]
@@ -124,6 +129,7 @@ func parse(args []string) *options {
 	f.StringVar(&o.dashboardURL, "dashboard-url", os.Getenv("WIREPING_DASHBOARD_URL"), "")
 	f.StringVar(&o.org, "org", "", "")
 	f.StringVar(&o.role, "role", "", "")
+	f.StringVar(&o.user, "user", "", "")
 	f.BoolVar(&o.platform, "platform", false, "")
 	f.BoolVar(&o.force, "force", false, "")
 	f.IntVar(&o.port, "port", mesh.DefaultUDPPort, "")
@@ -239,7 +245,7 @@ func run(o *options) error {
 	ctx, stop := interrupted()
 	defer stop()
 	go func() {
-		if err := n.Admin(ctx); err != nil {
+		if err := n.Admin(ctx, dashboard.Local(n, version)); err != nil {
 			slog.Error("the command line cannot connect to this node", "error", err)
 		}
 	}()
@@ -441,6 +447,20 @@ func newPassword() (string, error) {
 		err = errors.New("these are two different passwords")
 	}
 	return first, err
+}
+
+// assist serves an AI assistant. Standard output belongs to the protocol.
+func assist(o *options) error {
+	if o.user == "" || len(o.args) > 0 {
+		return errors.New("use: wireping mcp -user NAME, with an account that was made for the assistant")
+	}
+	limitMemory(40)
+	if err := o.use(); err != nil {
+		return err
+	}
+	ctx, stop := interrupted()
+	defer stop()
+	return assistant.Run(ctx, &assistant.Client{HTTP: cluster.Client(o.data, time.Minute), User: o.user}, version)
 }
 
 func listUsers(o *options) error {

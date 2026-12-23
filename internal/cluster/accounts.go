@@ -63,6 +63,21 @@ func (n *Node) SignIn(ctx context.Context, name, pass string) (*state.Actor, err
 	return &state.Actor{User: u.ID, Epoch: u.Epoch}, nil
 }
 
+// Acting returns a person that the command line of this machine acts as. It needs
+// no password, because whoever can use the command line could set a new one.
+func (n *Node) Acting(name string) (*state.Actor, error) {
+	if !n.Ready() {
+		return nil, ErrStarting
+	}
+	u, err := n.userNamed(name)
+	if err != nil {
+		return nil, err
+	} else if u.Disabled {
+		return nil, fmt.Errorf("the account %s is disabled", name)
+	}
+	return &state.Actor{User: u.ID, Epoch: u.Epoch}, nil
+}
+
 // Who returns the person behind a request, unless their access has ended.
 func (n *Node) Who(a *state.Actor) (u state.User, err error) {
 	n.fsm.view(func(s *state.State) { u, err = s.Who(a) })
