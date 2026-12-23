@@ -178,23 +178,27 @@ func (n *Node) SetAccess(ctx context.Context, a *state.Actor, x state.Access) er
 	return n.as(ctx, a, &state.Command{Op: state.OpAccess, Access: &x})
 }
 
+// ErrCurrent means that a person does not know the password they want to change.
+var ErrCurrent = errors.New("the current password is wrong")
+
 // ChangePassword needs the current password too, so that an open browser is not
-// enough to take over an account.
-func (n *Node) ChangePassword(ctx context.Context, a *state.Actor, current, next string) error {
+// enough to take over an account. All sessions end, and the result is for a new one.
+func (n *Node) ChangePassword(ctx context.Context, a *state.Actor, current, next string) (*state.Actor, error) {
 	u, err := n.Who(a)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ok, err := password.Matches(ctx, u.Password, current); err != nil {
-		return err
+		return nil, err
 	} else if !ok {
-		return errors.New("the current password is wrong")
+		return nil, ErrCurrent
 	}
 	hash, err := password.Hash(ctx, next)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return n.as(ctx, a, &state.Command{Op: state.OpPassword, User: &state.User{ID: u.ID, Password: hash}})
+	err = n.as(ctx, a, &state.Command{Op: state.OpPassword, User: &state.User{ID: u.ID, Password: hash}})
+	return &state.Actor{User: a.User, Epoch: a.Epoch + 1}, err // only one change can start from the old one
 }
 
 // Invite returns the secret of a new invitation. Only its hash is kept.

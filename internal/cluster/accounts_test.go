@@ -131,11 +131,11 @@ func TestAccountsInTheCluster(t *testing.T) {
 	for name, m := range l.nodes {
 		l.eventually("the session ended on "+name, func() bool { return m.node.May(neo, "acme", state.Viewer) == state.ErrSignIn })
 	}
-	if err := n.ChangePassword(l.soon(), vic, "wrong", secretWord+"2"); err == nil {
-		t.Error("changed without the current password")
+	if _, err := n.ChangePassword(l.soon(), vic, "wrong", secretWord+"2"); err != ErrCurrent {
+		t.Errorf("changed without the current password: %v", err)
 	}
-	if err := n.ChangePassword(l.soon(), vic, secretWord, secretWord+"2"); err != nil {
-		t.Error(err)
+	if again, err := n.ChangePassword(l.soon(), vic, secretWord, secretWord+"2"); err != nil || n.May(again, "acme", state.Viewer) != nil || n.May(vic, "acme", state.Viewer) == nil {
+		t.Errorf("after a new password: %v", err)
 	}
 	if err := n.userPassword(l.soon(), UserRequest{Name: "root", Password: secretWord + "3"}); err != nil {
 		t.Error(err)

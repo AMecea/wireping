@@ -616,7 +616,7 @@ func Form(current []byte, org, id string) (*CheckForm, error) {
 		if d == 0 {
 			return ""
 		}
-		return short(d)
+		return Short(d)
 	}
 	f := &CheckForm{ID: id, Rev: o.Checks[i].Rev, Name: c.Name, Type: o.Checks[i].Type, Target: c.Target(), Tags: c.Tags,
 		Interval: text(c.Interval), Timeout: text(c.Timeout), Retries: c.Retries, Paused: c.Paused, Alerts: c.Alerts,
@@ -659,8 +659,8 @@ func Form(current []byte, org, id string) (*CheckForm, error) {
 	return f, nil
 }
 
-// short prints 90s as 1m30s and 60s as 1m, not as 1m0s.
-func short(d time.Duration) string {
+// Short prints 90s as 1m30s and 60s as 1m, not as 1m0s.
+func Short(d time.Duration) string {
 	s := d.String()
 	if strings.HasSuffix(s, "m0s") {
 		s = strings.TrimSuffix(s, "0s")

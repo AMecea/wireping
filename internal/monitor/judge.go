@@ -46,12 +46,12 @@ func Judge(now time.Time, node string, cfg *config.Config, st *state.State, repo
 	for _, o := range cfg.Organizations {
 		for _, c := range o.Checks {
 			if !o.PausedCheck(c) {
-				for _, kind := range []string{kindDown, kindCert, kindSlow} {
+				for _, kind := range []string{KindDown, KindCert, KindSlow} {
 					j.problem(o, c, kind, open[key{o.ID, c.ID, kind}])
 				}
-				j.expiry(o, c, open[key{o.ID, c.ID, kindExpiry}])
+				j.expiry(o, c, open[key{o.ID, c.ID, KindExpiry}])
 			}
-			for _, kind := range []string{kindDown, kindCert, kindSlow, kindExpiry} {
+			for _, kind := range []string{KindDown, KindCert, KindSlow, KindExpiry} {
 				delete(open, key{o.ID, c.ID, kind})
 			}
 		}
@@ -97,9 +97,9 @@ func (j *judge) problem(o *config.Org, c *config.Check, kind string, i *state.In
 		j.open(o, c, i, nil, more...)
 	case i != nil && good*2 > len(j.reports):
 		title := map[string]string{
-			kindDown: "%s is up again",
-			kindCert: "%s has a valid certificate again",
-			kindSlow: "%s is back to normal speed",
+			KindDown: "%s is up again",
+			KindCert: "%s has a valid certificate again",
+			KindSlow: "%s is back to normal speed",
 		}[kind]
 		j.close(o, c, i, title)
 	}
@@ -107,7 +107,7 @@ func (j *judge) problem(o *config.Org, c *config.Check, kind string, i *state.In
 
 // expiry needs no majority: a certificate one node has seen does exist.
 func (j *judge) expiry(o *config.Org, c *config.Check, i *state.Incident) {
-	votes, _ := j.votes(o, c, kindExpiry)
+	votes, _ := j.votes(o, c, KindExpiry)
 	var cert *probe.CertInfo
 	for _, v := range votes {
 		if v.Cert != nil && (cert == nil || v.Cert.NotAfter.Before(cert.NotAfter)) {
@@ -133,7 +133,7 @@ func (j *judge) expiry(o *config.Org, c *config.Check, i *state.Incident) {
 	}
 	reason := fmt.Sprintf("expires on %s, issued by %s", cert.NotAfter.UTC().Format("2 January 2006 15:04 UTC"), cert.Issuer)
 	if i == nil {
-		j.open(o, c, &state.Incident{Kind: kindExpiry, Opened: j.now, Reason: reason, Fingerprint: cert.Fingerprint, Level: level}, cert)
+		j.open(o, c, &state.Incident{Kind: KindExpiry, Opened: j.now, Reason: reason, Fingerprint: cert.Fingerprint, Level: level}, cert)
 	} else if level < i.Level {
 		worse := *i
 		worse.Level, worse.Reason = level, reason
@@ -149,11 +149,11 @@ func (j *judge) open(o *config.Org, c *config.Check, i *state.Incident, cert *pr
 	}
 	m := notify.Message{Severity: "critical", Title: c.Name + " is down"}
 	switch i.Kind {
-	case kindCert:
+	case KindCert:
 		m.Title = c.Name + " has an invalid certificate"
-	case kindSlow:
+	case KindSlow:
 		m.Severity, m.Title = "warning", c.Name+" is slow"
-	case kindExpiry:
+	case KindExpiry:
 		left := int(cert.NotAfter.Sub(j.now) / day)
 		m.Title = fmt.Sprintf("%s: certificate expires in %d days", c.Name, left)
 		if left == 0 {
@@ -177,7 +177,7 @@ func (j *judge) open(o *config.Org, c *config.Check, i *state.Incident, cert *pr
 			continue // not worth waking somebody
 		}
 		key := i.ID + "/opened/" + d.Name
-		if i.Kind == kindExpiry { // once per certificate and warning day
+		if i.Kind == KindExpiry { // once per certificate and warning day
 			key = fmt.Sprintf("%s/%s/%s/%d/%s", i.Org, i.Check, i.Fingerprint, i.Level, d.Name)
 		}
 		notes = append(notes, state.Note{Key: key, Org: o.ID, Incident: i.ID, Destination: d.Name, Payload: payload})

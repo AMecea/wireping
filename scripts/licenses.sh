@@ -44,7 +44,8 @@ done < "$tmp/modules"
 
 cat <<-END
 	WirePing for $GOOS/$GOARCH contains the Go standard library and the modules listed
-	below, all unchanged. Their licenses and notices follow.
+	below, all unchanged, and in its dashboard the packages at the end. Their licenses
+	and notices follow.
 
 	These modules are under the Mozilla Public License 2.0. Their source code is
 	available at these addresses:
@@ -53,4 +54,4 @@ END
 cat "$tmp/mpl"
 goroot=$(go env GOROOT)
 printf '%s\n' "$goroot/LICENSE" "$goroot/PATENTS" | show "Go standard library and runtime, $(go env GOVERSION)"
-cat "$tmp/texts"
+cat "$tmp/texts" internal/dashboard/licenses.txt

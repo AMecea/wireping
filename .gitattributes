@@ -1,0 +1,3 @@
+# Compiled from web/, byte for byte the same on every system.
+/internal/dashboard/dist/** -text -diff linguist-generated
+/internal/dashboard/licenses.txt -text linguist-generated

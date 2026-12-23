@@ -52,12 +52,23 @@ until_ok "UDP works in the service's sandbox" 30 1 'wireping status | grep -qE "
 until_ok "without permission to ping, that is no outage" 30 1 'wireping status | grep -qE "acme/ping +cannot check +- .*ping_group_range"'
 on 1 'sysctl -qw net.ipv4.ping_group_range="0 2147483647"'
 until_ok "with permission, ping needs no other right" 30 1 'wireping status | grep -qE "acme/ping +up +100"'
+
+# The dashboard: only on this machine, and only for people with an account.
+on 1 'echo "example password" | wireping user add root -platform'
+until_ok "the dashboard answers on the machine itself" 10 1 'curl -fsS http://127.0.0.1:8080/ | grep -q "<title>WirePing"'
+on 2 "curl -m 3 -s http://$address:8080/ >/dev/null" && fail "the dashboard is open to the network"
+sign_in='curl -fsS -c /tmp/cookies -H "Origin: http://127.0.0.1:8080" -H "Content-Type: application/json" -d "{\"name\":\"root\",\"password\":\"example password\"}" http://127.0.0.1:8080/api/sign-in'
+page='curl -fsS -b /tmp/cookies http://127.0.0.1:8080/api/organizations/acme/overview'
+[ "$(on 1 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/organizations/acme/overview')" = 401 ] || fail "the dashboard shows something without sign-in"
+until_ok "after signing in, it shows the checks" 10 1 "$sign_in && $page | grep -q Gateway"
+
 on 1 "wireping mode cluster -public $address"
 until_ok "it became a cluster and kept its data" 30 1 'wireping status | grep -qE "acme/gateway +up"'
 command=$(on 1 'wireping token' | grep -o 'wireping join.*')
 on 2 "$command -name two"
 until_ok "the second machine joined" 30 1 'wireping status | grep -qE "two .*online"'
 until_ok "and has the configuration" 30 2 'wireping status | grep -q acme/gateway'
+until_ok "and the same dashboard and accounts" 30 2 "$sign_in && $page | grep -q Gateway"
 on 2 'release=$(ls -d /root/release) && $release/install.sh'
 until_ok "it is back after an update" 40 1 'wireping status | grep -qE "two .*online"'
 on 2 'wireping node rotate-key two'

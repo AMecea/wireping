@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs every check: formatting, vet, tests with the race detector, known
-# vulnerabilities. Extra arguments go to "go test".
+# vulnerabilities, and that the committed dashboard is what its source gives.
+# Extra arguments go to "go test".
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -23,11 +24,34 @@ if [ "$(go env GOARCH)" = arm64 ]; then
 	mod="-modfile=$tmp/go.mod"
 fi
 
+# The dashboard, in a copy so that a web/node_modules in use stays as it is.
+web() {
+	mkdir "$tmp/web" "$tmp/compiled"
+	tar -C web --exclude ./node_modules -cf - . | tar -C "$tmp/web" -xf -
+	cd "$tmp/web"
+	npm ci --no-audit --loglevel=error
+	npm run --silent check
+	npm audit
+	node build.mjs "$tmp/compiled"
+	diff -r "$tmp/compiled/dist" "$root/internal/dashboard/dist" && diff "$tmp/compiled/licenses.txt" "$root/internal/dashboard/licenses.txt" ||
+		{ echo "internal/dashboard is not what web/ gives: run npm run build there"; return 1; }
+}
+root=$PWD
+if command -v npm > /dev/null; then
+	(set -e; web) > "$tmp/web.log" 2>&1 & web=$!
+elif [ -n "${CI:-}" ]; then
+	echo "the dashboard cannot be checked without Node.js"; exit 1
+else
+	echo "without Node.js, the dashboard's source is not checked" > "$tmp/web.log"
+	true & web=$!
+fi
+
 go vet ./... & vet=$!
 go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./... > "$tmp/vuln" 2>&1 & vuln=$!
 status=0
 go test -race $mod "$@" ./... || status=1
 wait $vet || status=1
 wait $vuln || status=1
-cat "$tmp/vuln"
+wait $web || status=1
+cat "$tmp/vuln" "$tmp/web.log"
 exit $status

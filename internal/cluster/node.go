@@ -232,6 +232,8 @@ func (n *Node) close() {
 // ID returns the node's permanent ID.
 func (n *Node) ID() string { return n.id.ID }
 
+func (n *Node) Name() string { return n.id.Name }
+
 // ErrRestart means that Run ended because the node has to be opened again.
 var ErrRestart = errors.New("restart needed")
 

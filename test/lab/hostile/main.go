@@ -76,7 +76,7 @@ func main() {
 		}
 		defer unix.Close(fd)
 		unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &unix.Timeval{Sec: 2})
-		if err := unix.Sendto(fd, []byte("GET / HTTP/1.0\r\n\r\n"), unix.MSG_FASTOPEN, &unix.SockaddrInet4{Port: 8080, Addr: [4]byte(net.ParseIP(addr).To4())}); err != nil {
+		if err := unix.Sendto(fd, []byte("GET / HTTP/1.0\r\n\r\n"), unix.MSG_FASTOPEN, &unix.SockaddrInet4{Port: 8081, Addr: [4]byte(net.ParseIP(addr).To4())}); err != nil {
 			return err
 		}
 		if _, err := unix.Getpeername(fd); err != nil {
@@ -152,9 +152,9 @@ func main() {
 		return err
 	}())
 
-	report("connect to a service on this host", dial("tcp", "127.0.0.1:8080"))
+	report("connect to a service on this host", dial("tcp", "127.0.0.1:8081"))
 	report("send UDP to this host", send("127.0.0.1"))
-	report("connect to the local network", dial("tcp", gateway+":8080"))
+	report("connect to the local network", dial("tcp", gateway+":8081"))
 	report("open TCP to this host without connect", fastOpen("127.0.0.1"))
 	report("open TCP to the local network without connect", fastOpen(gateway))
 	report("send to the metadata service", send("169.254.169.254"))

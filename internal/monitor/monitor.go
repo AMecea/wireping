@@ -18,10 +18,10 @@ import (
 
 // Kinds of incident. A check can have one open incident of each.
 const (
-	kindDown   = "down"
-	kindCert   = "certificate"
-	kindExpiry = "certificate_expiry"
-	kindSlow   = "slow"
+	KindDown   = "down"
+	KindCert   = "certificate"
+	KindExpiry = "certificate_expiry"
+	KindSlow   = "slow"
 )
 
 const (
@@ -233,32 +233,32 @@ func (r *runner) handle(res probe.Result) (confirm bool) {
 	r.unable = false
 	switch res.Failure {
 	case probe.Down:
-		confirm = r.count(kindDown, true, res.Error, res.At)
+		confirm = r.count(KindDown, true, res.Error, res.At)
 	case probe.BadCert:
-		confirm = r.count(kindCert, true, res.Error, res.At)
+		confirm = r.count(KindCert, true, res.Error, res.At)
 	default:
-		r.count(kindDown, false, "", res.At)
-		r.count(kindCert, false, "", res.At)
-		r.count(kindSlow, res.Slow, fmt.Sprintf("took %s, limit is %s",
+		r.count(KindDown, false, "", res.At)
+		r.count(KindCert, false, "", res.At)
+		r.count(KindSlow, res.Slow, fmt.Sprintf("took %s, limit is %s",
 			res.Timing.Total.Round(time.Millisecond), r.check.Expect.MaxResponseTime), res.At)
 	}
 	switch {
 	case res.Cert == nil && res.Failure == probe.OK:
 		r.certs = nil
-		r.vote(Vote{Kind: kindExpiry})
+		r.vote(Vote{Kind: KindExpiry})
 	case res.Cert != nil && res.At.Before(res.Cert.NotAfter): // an expired one is an invalid certificate instead
 		// Servers behind one address can have different certificates, so a
 		// renewal counts once the old one has not been seen for a while.
 		r.certs = append(r.certs, res.Cert)
 		r.certs = r.certs[max(0, len(r.certs)-confirmations):]
-		r.vote(Vote{Kind: kindExpiry, Cert: slices.MinFunc(r.certs, func(a, b *probe.CertInfo) int { return a.NotAfter.Compare(b.NotAfter) })})
+		r.vote(Vote{Kind: KindExpiry, Cert: slices.MinFunc(r.certs, func(a, b *probe.CertInfo) int { return a.NotAfter.Compare(b.NotAfter) })})
 	}
 	return confirm
 }
 
 func (r *runner) count(kind string, bad bool, reason string, at time.Time) (confirm bool) {
 	openAfter, closeAfter := confirmations, confirmations
-	if kind != kindSlow {
+	if kind != KindSlow {
 		openAfter, closeAfter = r.retries()+1, 1
 	}
 	if !bad {
@@ -273,7 +273,7 @@ func (r *runner) count(kind string, bad bool, reason string, at time.Time) (conf
 		r.since[kind] = at
 	}
 	if r.bad[kind] < openAfter {
-		return kind != kindSlow
+		return kind != KindSlow
 	}
 	r.vote(Vote{Kind: kind, Bad: true, Since: r.since[kind], Reason: reason})
 	return false
@@ -284,10 +284,16 @@ func (r *runner) count(kind string, bad bool, reason string, at time.Time) (conf
 func (r *runner) retries() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return Retries(r.check, map[bool]int{true: 1, false: 2}[r.alone])
+}
+
+// Retries returns how often a check that fails is tried again before a node
+// calls it down. Without another node to ask, that is more often.
+func Retries(c *config.Check, nodes int) int {
 	switch {
-	case r.check.Retries != nil:
-		return *r.check.Retries
-	case r.alone:
+	case c.Retries != nil:
+		return *c.Retries
+	case nodes == 1:
 		return 3
 	}
 	return 1

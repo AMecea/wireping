@@ -22,6 +22,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # a release is not built from what other runs left behind
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
       - run: ./scripts/build.sh # runs scripts/check.sh first
       - name: Install the archive on two machines with systemd
         run: ./test/lab/install.sh dist/wireping-*-linux-amd64.tar.gz

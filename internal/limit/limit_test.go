@@ -9,7 +9,7 @@ import (
 func TestLimiter(t *testing.T) {
 	now := time.Now()
 	l := New(3, time.Minute)
-	l.now = func() time.Time { return now }
+	l.Now = func() time.Time { return now }
 	for range 3 {
 		if l.Take("a") != 0 {
 			t.Fatal("refused too early")

@@ -3,26 +3,35 @@
 package main
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"golang.org/x/term"
+
 	"wireping/internal/cluster"
 	"wireping/internal/config"
+	"wireping/internal/dashboard"
 	"wireping/internal/mesh"
+	"wireping/internal/password"
 	"wireping/internal/probe"
+	"wireping/internal/state"
 )
 
 const usage = `Usage: wireping <command> [flags]
@@ -38,9 +47,17 @@ A cluster:
   run                                run this node
   net                                run the private network, as a user of its own
   apply -config FILE                 give all nodes a new configuration
+  config                             print the current one, without secrets
   node remove NAME                   remove a node
   node rotate-key NAME               give a node a new network key
   mode cluster -public HOST          turn a running single node into a cluster
+
+People who use the dashboard:
+  user add NAME -platform                    add an admin of everything
+  user add NAME -org ORG -role ROLE          add a viewer or admin of ORG
+  user password NAME                         set a new password
+  user disable|enable|remove NAME
+  user list
 
 Anywhere:
   status                     show nodes, checks and open problems
@@ -54,13 +71,19 @@ Flags:
   -listen ADDR   where a public node accepts new nodes, default :443
   -socket FILE   connection to the private network process
   -port PORT     UDP port of the private network, default 51820
+  -force         apply a file even if that undoes changes from the dashboard
+  -dashboard ADDR       where run serves the dashboard on this machine, default
+                        127.0.0.1:8080, or off
+  -dashboard-url URL    https address of a reverse proxy for it on this machine
 `
 
 var version = "dev" // set when building a release
 
 type options struct {
 	config, data, name, public, listen, socket string
+	dashboard, dashboardURL, org, role         string
 	port                                       int
+	platform, force                            bool
 	args                                       []string
 }
 
@@ -71,7 +94,7 @@ func main() {
 	}
 	commands := map[string]func(*options) error{
 		"run": run, "net": network, "init": create, "join": join, "token": token, "apply": apply, "node": node, "mode": mode,
-		"status": status, "validate": validate, "test": test,
+		"config": show, "user": users, "status": status, "validate": validate, "test": test,
 		"version": func(*options) error { fmt.Println(version); return nil },
 	}
 	command, ok := commands[os.Args[1]]
@@ -95,6 +118,12 @@ func parse(args []string) *options {
 	f.StringVar(&o.public, "public", "", "")
 	f.StringVar(&o.listen, "listen", ":443", "")
 	f.StringVar(&o.socket, "socket", "/run/wireping-net/net.sock", "")
+	f.StringVar(&o.dashboard, "dashboard", cmp.Or(os.Getenv("WIREPING_DASHBOARD"), "127.0.0.1:8080"), "")
+	f.StringVar(&o.dashboardURL, "dashboard-url", os.Getenv("WIREPING_DASHBOARD_URL"), "")
+	f.StringVar(&o.org, "org", "", "")
+	f.StringVar(&o.role, "role", "", "")
+	f.BoolVar(&o.platform, "platform", false, "")
+	f.BoolVar(&o.force, "force", false, "")
 	f.IntVar(&o.port, "port", mesh.DefaultUDPPort, "")
 	for f.Parse(args); f.NArg() > 0; f.Parse(args) { // flags may come after other arguments
 		o.args = append(o.args, f.Arg(0))
@@ -157,7 +186,13 @@ func limitMemory(mb int64) {
 }
 
 func run(o *options) error {
-	limitMemory(80)
+	limitMemory(65) // with the private network, a machine needs less than 100 MB
+	web := dashboard.Options{Address: o.dashboard, External: o.dashboardURL, Version: version}
+	if o.dashboard != "off" {
+		if err := web.Check(); err != nil {
+			return err
+		}
+	}
 	var yaml []byte
 	name := "master"
 	if o.config != "" {
@@ -210,12 +245,22 @@ func run(o *options) error {
 		go func() {
 			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			if err := n.Apply(wait, yaml); err != nil && ctx.Err() == nil {
+			err := n.Apply(wait, yaml)
+			if errors.Is(err, cluster.ErrEdited) {
+				slog.Warn("not using -config, because the configuration was changed in the dashboard since; wireping config prints the current one", "file", o.config)
+			} else if err != nil && ctx.Err() == nil {
 				slog.Error("cannot use the configuration", "error", err)
 			}
 		}()
 	}
-	switch err := n.Run(ctx); {
+	pages, closePages := context.WithCancel(ctx)
+	defer closePages()
+	if o.dashboard != "off" {
+		go dashboard.Serve(pages, n, web)
+	}
+	err = n.Run(ctx)
+	closePages()
+	switch {
 	case errors.Is(err, cluster.ErrRemoved):
 		// Ending would only make systemd start it again.
 		slog.Error("this node was removed from the cluster and does nothing now; to use this machine again, delete the data directory and join", "data", o.data)
@@ -303,11 +348,122 @@ func apply(o *options) error {
 	if err := o.use(); err != nil {
 		return err
 	}
-	if err := cluster.Call(o.data, "/apply", yaml, nil); err != nil {
+	path := "/apply"
+	if o.force {
+		path = "/apply/force"
+	}
+	if err := cluster.Call(o.data, path, yaml, nil); err != nil {
 		return err
 	}
 	fmt.Println("saved:", count(cfg))
 	return nil
+}
+
+// show prints a file for apply that has all changes from the dashboard.
+func show(o *options) error {
+	if err := o.use(); err != nil {
+		return err
+	}
+	var yaml []byte
+	if err := cluster.Call(o.data, "/config", struct{}{}, &yaml); err != nil {
+		return err
+	}
+	_, err := os.Stdout.Write(yaml)
+	return err
+}
+
+func users(o *options) error {
+	what := ""
+	if len(o.args) > 0 {
+		what = o.args[0]
+	}
+	if known := []string{"add", "password", "disable", "enable", "remove"}; what == "list" && len(o.args) == 1 {
+		return listUsers(o)
+	} else if len(o.args) != 2 || !slices.Contains(known, what) {
+		return errors.New("use: wireping user add|password|disable|enable|remove NAME, or wireping user list")
+	}
+	r := cluster.UserRequest{Name: o.args[1], Org: o.org, Role: state.Role(o.role)}
+	if what == "add" {
+		if o.platform == (o.org != "") {
+			return errors.New("say what the user may see: -platform for everything, or -org ORG with -role viewer or -role admin")
+		}
+		if o.platform {
+			r.Org = config.PlatformOrg
+		}
+	}
+	if err := o.use(); err != nil {
+		return err
+	}
+	if what == "add" || what == "password" {
+		var err error
+		if r.Password, err = newPassword(); err != nil {
+			return err
+		}
+	}
+	if err := cluster.Call(o.data, "/user/"+what, r, nil); err != nil {
+		return err
+	}
+	fmt.Println(map[string]string{"add": "added", "password": "set a new password for", "disable": "disabled", "enable": "enabled", "remove": "removed"}[what], r.Name)
+	return nil
+}
+
+// newPassword asks for one, or reads a line if the input is no terminal. It is
+// never an argument, because other users of the machine can see those.
+func newPassword() (string, error) {
+	in := int(os.Stdin.Fd())
+	if !term.IsTerminal(in) {
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	ask := func(what string) (string, error) {
+		fmt.Fprint(os.Stderr, what)
+		b, err := term.ReadPassword(in)
+		fmt.Fprintln(os.Stderr)
+		return string(b), err
+	}
+	first, err := ask(fmt.Sprintf("New password, at least %d characters: ", password.Least))
+	if err != nil {
+		return "", err
+	}
+	if err := password.Check(first); err != nil {
+		return "", err
+	}
+	second, err := ask("The same again: ")
+	if err == nil && first != second {
+		err = errors.New("these are two different passwords")
+	}
+	return first, err
+}
+
+func listUsers(o *options) error {
+	if err := o.use(); err != nil {
+		return err
+	}
+	var all []cluster.UserInfo
+	if err := cluster.Call(o.data, "/user/list", struct{}{}, &all); err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "USER\tSTATE\tMAY SEE")
+	for _, u := range all {
+		state := "active"
+		if u.Disabled {
+			state = "disabled"
+		}
+		var orgs []string
+		if u.Platform {
+			orgs = append(orgs, "everything, as platform admin")
+		}
+		for org, m := range u.Orgs {
+			orgs = append(orgs, fmt.Sprintf("%s (%s%s)", org, m.Role, map[bool]string{true: ", disabled"}[m.Disabled]))
+		}
+		slices.Sort(orgs)
+		fmt.Fprintf(w, "%s\t%s\t%s\n", u.Name, state, strings.Join(orgs, ", "))
+	}
+	return w.Flush()
 }
 
 func node(o *options) error {

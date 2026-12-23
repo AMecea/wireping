@@ -44,7 +44,7 @@ on sh -c 'stat -c "%A %U %n" /var/lib/wireping /var/lib/wireping/identity.json /
 [ "$(on sh -c 'journalctl --no-pager -u wireping -u wireping-net | grep -ciE "error|denied|not permitted" || true')" = 0 ] || fail "the sandbox disturbs the real program"
 on ss -ulnp
 
-on sh -c 'mkdir -p /srv/www && echo hello > /srv/www/index.html && busybox httpd -p 0.0.0.0:8080 -h /srv/www'
+on sh -c 'mkdir -p /srv/www && echo hello > /srv/www/index.html && busybox httpd -p 0.0.0.0:8081 -h /srv/www'
 gateway=$(on hostname -i | cut -d" " -f1)
 echo; echo "=== without the sandbox, as the same user (shows that the attacks are real)"
 on sh -c "systemctl stop wireping-net && install -m 755 /root/wireping/hostile /usr/local/bin/hostile && (FREE=1 GATEWAY=$gateway timeout 25 setpriv --reuid wireping-net --regid wireping-net --clear-groups /usr/local/bin/hostile || true)" | tee "$tmp/free" | grep WORKED

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,7 +64,9 @@ func key(ctx context.Context, password string, salt []byte, memory, passes uint3
 	case <-ctx.Done():
 		return nil, ErrBusy
 	}
-	return argon2.IDKey([]byte(password), salt, passes, memory, 1, size), nil
+	k := argon2.IDKey([]byte(password), salt, passes, memory, 1, size)
+	debug.FreeOSMemory() // or the process keeps the memory of several hashes for minutes
+	return k, nil
 }
 
 // Hash returns what to store for a password.

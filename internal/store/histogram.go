@@ -29,7 +29,8 @@ func (h *Histogram) Merge(o *Histogram) {
 	}
 }
 
-// Percentile returns the middle of the bucket that holds the given share (0 to 1).
+// Percentile returns the time below which the given share (0 to 1) is. Inside a
+// bucket it takes the times as evenly spread.
 func (h *Histogram) Percentile(p float64) time.Duration {
 	var total uint64
 	for _, n := range h {
@@ -44,7 +45,8 @@ func (h *Histogram) Percentile(p float64) time.Duration {
 			if i == 0 {
 				return time.Millisecond / 2
 			}
-			return time.Duration(math.Pow(growth, float64(i)-0.5) * float64(time.Millisecond))
+			part := (float64(rank) - 0.5) / float64(n)
+			return time.Duration(math.Pow(growth, float64(i)-1+part) * float64(time.Millisecond))
 		}
 		rank -= uint64(n)
 	}

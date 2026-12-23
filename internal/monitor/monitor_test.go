@@ -372,12 +372,12 @@ func TestAlertsForEveryProtocol(t *testing.T) {
 		if i := see("key", "10s"); i.ID != "" {
 			t.Errorf("%s: %+v", check, i)
 		}
-		if i := see("key", "1ns"); i.Kind != kindSlow {
+		if i := see("key", "1ns"); i.Kind != KindSlow {
 			t.Errorf("%s: %+v, want slow", check, i)
 		}
 		h.state = state.New()
 		i := see("other", "10s")
-		if i.Kind != kindDown || !strings.Contains(i.Reason, `reply of 11 bytes does not contain "other"`) {
+		if i.Kind != KindDown || !strings.Contains(i.Reason, `reply of 11 bytes does not contain "other"`) {
 			t.Errorf("%s: %+v, want down", check, i)
 		}
 		all, _ := json.Marshal(h.state)
@@ -413,7 +413,7 @@ func TestSchedulerFollowsTheConfiguration(t *testing.T) {
 	}
 	voters := func() (ids []string) {
 		for _, v := range s.Votes() {
-			if v.Kind == kindDown {
+			if v.Kind == KindDown {
 				ids = append(ids, v.Check)
 			}
 		}

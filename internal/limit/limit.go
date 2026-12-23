@@ -13,7 +13,7 @@ const maxKeys = 10000
 type Limiter struct {
 	burst int
 	every time.Duration
-	now   func() time.Time
+	Now   func() time.Time // for tests
 
 	mu   sync.Mutex
 	full map[string]time.Time // when all tries are back
@@ -21,14 +21,14 @@ type Limiter struct {
 
 // New makes a limiter for burst tries at once, and one more every so often.
 func New(burst int, every time.Duration) *Limiter {
-	return &Limiter{burst: burst, every: every, now: time.Now, full: map[string]time.Time{}}
+	return &Limiter{burst: burst, every: every, Now: time.Now, full: map[string]time.Time{}}
 }
 
 // Take uses up a try. If there is none left, it returns how long to wait.
 func (l *Limiter) Take(key string) (wait time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
+	now := l.Now()
 	if _, known := l.full[key]; !known && len(l.full) >= maxKeys {
 		maps.DeleteFunc(l.full, func(_ string, at time.Time) bool { return !at.After(now) })
 		if len(l.full) >= maxKeys {

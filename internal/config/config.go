@@ -597,6 +597,11 @@ func external(kind, name string) (string, error) {
 	return "", fmt.Errorf("unknown reference ${%s:...}, use env or file", kind)
 }
 
+// HasCertificate tells whether the target shows one.
+func (c *Check) HasCertificate() bool {
+	return c.Type == TypeTLS || c.Type == TypeHTTP && strings.HasPrefix(strings.ToLower(c.URL), "https:")
+}
+
 // PausedCheck reports whether the check, or one of its tags, is paused.
 func (o *Org) PausedCheck(c *Check) bool {
 	return c.Paused || slices.ContainsFunc(c.Tags, func(t string) bool { return slices.Contains(o.PausedTags, t) })

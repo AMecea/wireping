@@ -3,3 +3,4 @@
 /wireping.yaml
 .env
 /dist/
+/web/node_modules/
