@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
+
 	"wireping/internal/config"
 	"wireping/internal/mesh"
 	"wireping/internal/notify"
@@ -415,6 +417,26 @@ func TestKeyChange(t *testing.T) {
 	l.eventually("two tries its other key", func() bool { return key("two") == keys.Next })
 	if err := m.node.Apply(l.soon(), l.configYAML("http://127.0.0.1:1/again")); err != nil {
 		t.Error(err)
+	}
+}
+
+// A new cluster has a leader a moment before its first node is in the log.
+func TestNothingBeforeTheFirstNode(t *testing.T) {
+	t.Parallel()
+	l := &lab{T: t, hub: &hub{ports: map[netip.Addr]*port{}, cut: map[string]bool{}}, box: &inbox{}, nodes: map[string]*machine{}}
+	m := l.machine("master")
+	if err := Init(m.dir, "master", NetworkWireGuard, Public{"127.0.0.1", "127.0.0.1:0"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := Open(l.options(m)) // and not Run, which would add it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.close()
+	l.eventually("it leads", func() bool { return n.raft.State() == raft.Leader })
+	var again retryable
+	if _, err := n.try(l.soon(), &state.Command{Op: state.OpToken, Token: "x", Until: time.Now().Add(time.Hour)}); !errors.As(err, &again) {
+		t.Errorf("a change was saved before the first node: %v", err)
 	}
 }
 

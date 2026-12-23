@@ -462,6 +462,9 @@ func (n *Node) Do(ctx context.Context, c *state.Command) (state.Result, error) {
 
 func (n *Node) try(ctx context.Context, c *state.Command) (res state.Result, err error) {
 	if n.raft.State() == raft.Leader {
+		if len(n.members()) == 0 { // the first node of a new cluster is not in the log yet
+			return res, retryable{errNoLeader}
+		}
 		return n.commit(ctx, c)
 	}
 	_, id := n.raft.LeaderWithID()
