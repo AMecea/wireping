@@ -184,7 +184,8 @@ func (c *Check) Target() string {
 }
 
 // Load reads a file and fills in its ${env:...} and ${file:...} references, so
-// that the result can be sent to other nodes.
+// that the result can be sent to other nodes. ${saved:} is still in there: only
+// a node knows these values.
 func Load(path string) (*Config, []byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -193,7 +194,11 @@ func Load(path string) (*Config, []byte, error) {
 	if b, err = resolve(b); err != nil {
 		return nil, nil, err
 	}
-	c, err := Parse(b)
+	whole, _, err := Fill(b, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := Parse(whole)
 	return c, b, err
 }
 
@@ -382,7 +387,7 @@ func (d *Destination) prepare() error {
 func (c *Check) prepare(o *Org) (errs []error) {
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 	if c.ID == "" {
-		c.ID = strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(c.Name), "-"), "-")
+		c.ID = slug(c.Name)
 	}
 	if !idPattern.MatchString(c.ID) {
 		add("id %q must use lowercase letters, digits and dashes", c.ID)
@@ -448,6 +453,10 @@ func (c *Check) prepare(o *Org) (errs []error) {
 	errs = append(errs, c.prepareRequest(o)...)
 	errs = append(errs, c.prepareExchange()...)
 	return errs
+}
+
+func slug(name string) string {
+	return strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
 }
 
 const maxPayload = 1024 // bytes, so that a datagram fits in one packet
@@ -582,6 +591,8 @@ func external(kind, name string) (string, error) {
 	case "file":
 		b, err := os.ReadFile(name)
 		return strings.TrimRight(string(b), "\r\n"), err
+	case "saved":
+		return Saved, nil // for Fill
 	}
 	return "", fmt.Errorf("unknown reference ${%s:...}, use env or file", kind)
 }
@@ -624,9 +635,9 @@ func (o *Org) Destination(name string) *Destination {
 	return nil
 }
 
-// Format is raised when a configuration can contain something that older
-// versions of the program refuse to read.
-const Format = 1 // icmp and udp checks, send
+// Format is raised when the configuration or the shared state can contain
+// something that older versions of the program do not know.
+const Format = 2 // 1: icmp and udp checks, send; 2: accounts, changes from the dashboard
 
 // Needs returns the Format a node must know to read this configuration.
 func (c *Config) Needs() int {

@@ -33,6 +33,13 @@ type State struct {
 	Notes       map[int64]Note // not yet delivered
 	NextNote    int64
 	Sent        map[string]time.Time // keys of messages that must never repeat
+
+	Format       int    // known to all members
+	ConfigEdited uint64 // log position of the last change in the dashboard since a file was applied, or 0
+	Users        map[string]User
+	NextUser     int
+	Invites      map[string]Invite // by hash of their secret
+	Audit        []Entry           // oldest first
 }
 
 // Node is a cluster member. It is never changed in place.
@@ -49,6 +56,7 @@ type Node struct {
 	Joined   time.Time
 	Rotate   bool   `json:",omitempty"` // should change its key
 	Request  string `json:",omitempty"` // the join request it came from
+	Format   int    `json:",omitempty"` // that it knew when it joined
 }
 
 // Public nodes can be reached from anywhere, so they can relay for others.
@@ -99,6 +107,14 @@ const (
 	OpFailed   Op = "failed"   // NoteID: given up
 	OpRetry    Op = "retry"    // NoteID, Until
 	OpPrune    Op = "prune"
+
+	OpEdit     Op = "edit"     // Config, Base, Org: whose admin may do it, Orgs
+	OpUser     Op = "user"     // User: a new one
+	OpPassword Op = "password" // User.ID, User.Password
+	OpAccess   Op = "access"   // Access
+	OpInvite   Op = "invite"   // Invite
+	OpUninvite Op = "uninvite" // Invite.ID, Invite.Org
+	OpAccept   Op = "accept"   // Token, and User unless it is the Actor
 )
 
 type Command struct {
@@ -116,6 +132,17 @@ type Command struct {
 	Payload  []byte    `json:",omitempty"`
 	NoteID   int64     `json:",omitempty"`
 	Limit    int       `json:",omitempty"`
+
+	Actor  *Actor   `json:",omitempty"`
+	Edit   []byte   `json:",omitempty"` // a change for the leader to make, which it replaces with Config
+	Base   uint64   `json:",omitempty"` // ConfigIndex that Config was made from
+	Force  bool     `json:",omitempty"`
+	Org    string   `json:",omitempty"`
+	Orgs   []string `json:",omitempty"` // all that Config has
+	User   *User    `json:",omitempty"`
+	Access *Access  `json:",omitempty"`
+	Invite *Invite  `json:",omitempty"`
+	Audit  []Entry  `json:",omitempty"` // written by the leader, for changes that succeed
 }
 
 type Result struct {
@@ -127,13 +154,21 @@ type Result struct {
 
 func New() *State {
 	return &State{Nodes: map[string]Node{}, Tokens: map[string]time.Time{}, Incidents: map[string]Incident{},
-		Notes: map[int64]Note{}, Sent: map[string]time.Time{}}
+		Notes: map[int64]Note{}, Sent: map[string]time.Time{}, Users: map[string]User{}, Invites: map[string]Invite{}}
 }
+
+// ErrOldNode protects the others from a node that would skip some operations.
+var ErrOldNode = errors.New("this machine has an older version than the cluster: install the current one first")
+
+// ErrMeanwhile means that somebody else changed the configuration first.
+var ErrMeanwhile = errors.New("the configuration was changed at the same time, try again")
 
 func (s *State) Apply(index uint64, c *Command) Result {
 	r := Result{Index: index}
 	if err := s.apply(index, c, &r); err != nil {
 		r.Error = err.Error()
+	} else {
+		s.record(c.At, c.Audit)
 	}
 	s.Index = index
 	switch c.Op {
@@ -153,11 +188,21 @@ func (s *State) apply(index uint64, c *Command, r *Result) error {
 		s.Nodes[c.Node.ID] = *c.Node
 		s.NextNode = 2
 	case OpConfig:
+		if s.Format >= 2 { // older members would not look at any of this
+			if c.Base != s.ConfigIndex {
+				return ErrMeanwhile
+			}
+			s.ConfigEdited = 0
+			s.keepMembersOf(c.Orgs)
+		}
 		s.Config, s.ConfigIndex = c.Config, index
 	case OpToken:
 		maps.DeleteFunc(s.Tokens, func(_ string, until time.Time) bool { return c.At.After(until) })
 		s.Tokens[c.Token] = c.Until
 	case OpJoin:
+		if c.Node.Format < s.Format {
+			return ErrOldNode
+		}
 		return s.join(c, r)
 	case OpNode:
 		old, ok := s.Nodes[c.Node.ID]
@@ -226,6 +271,8 @@ func (s *State) apply(index uint64, c *Command, r *Result) error {
 		}
 	case OpPrune:
 		s.prune(c.At)
+	case OpEdit, OpUser, OpPassword, OpAccess, OpInvite, OpUninvite, OpAccept:
+		return s.accounts(index, c)
 	default:
 		return fmt.Errorf("unknown operation %q, update this node", c.Op)
 	}
@@ -372,6 +419,8 @@ func (s *State) prune(now time.Time) {
 	}
 	maps.DeleteFunc(s.Sent, func(_ string, at time.Time) bool { return at.Before(old) })
 	maps.DeleteFunc(s.Tokens, func(_ string, until time.Time) bool { return now.After(until) })
+	maps.DeleteFunc(s.Invites, func(_ string, i Invite) bool { return now.After(i.Until) })
+	s.Audit = slices.DeleteFunc(slices.Clone(s.Audit), func(e Entry) bool { return e.At.Before(old) })
 }
 
 // SortedNodes lists members in the order they joined.

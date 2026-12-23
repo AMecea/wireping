@@ -33,7 +33,7 @@ type report struct {
 	Votes   []monitor.Vote `json:",omitempty"`
 	Applied uint64
 	Version string
-	Format  int `json:",omitempty"` // of the configuration, 0 in versions that do not report it
+	Format  int `json:",omitempty"` // see config.Format, 0 in versions that do not report it
 }
 
 type reportReply struct{ Need bool } // the leader does not have these votes yet
@@ -90,6 +90,9 @@ func (n *Node) report(ctx context.Context) {
 		_, id := n.raft.LeaderWithID()
 		if id != "" {
 			r := report{Seq: n.seq, Applied: n.raft.AppliedIndex(), Version: n.opt.Version, Format: config.Format, Full: full}
+			if n.opt.like == "old" {
+				r.Format = 1
+			}
 			if full {
 				r.Votes = n.sched.Votes()
 			}
@@ -353,18 +356,28 @@ func (n *Node) record(ctx context.Context, from string, w warning) error {
 // prepare checks a change before the leader saves it. Messages about nodes are
 // written here, so that no other node can leave them out.
 func (n *Node) prepare(ctx context.Context, c *state.Command) error {
+	c.Audit = nil // nobody else writes these
+	if c.Op.Needs() > 0 {
+		return n.prepareAccounts(ctx, c)
+	}
 	all := n.members()
 	var title string
 	severity := "warning"
+	log := func(what string) {
+		n.fsm.view(func(s *state.State) {
+			c.Audit = []state.Entry{{Who: n.asker(ctx, c, s), Org: config.PlatformOrg, What: what}}
+		})
+	}
 	switch c.Op {
 	case state.OpConfig:
-		cfg, err := config.Parse(c.Config)
-		if err != nil {
-			return err
-		}
-		return n.everyoneReads(cfg)
+		var current []byte
+		n.fsm.view(func(s *state.State) { current = s.Config })
+		return n.describe(ctx, c, current)
+	case state.OpToken:
+		log("created a token for a new node")
 	case state.OpJoin:
 		title = "Node " + c.Node.Name + " joined the cluster"
+		c.Audit = []state.Entry{{Who: "node " + c.Node.Name, Org: config.PlatformOrg, What: "joined the cluster"}}
 	case state.OpNode:
 		old, ok := all[c.Node.ID]
 		if ok && old.Key != "" && old.Key != c.Node.Key {
@@ -374,6 +387,7 @@ func (n *Node) prepare(ctx context.Context, c *state.Command) error {
 			title = "Node " + old.Name + " changed its network key"
 		}
 	case state.OpRotate:
+		log("asked node " + all[c.Node.ID].Name + " to change its key")
 		return n.everyoneOnline("a key cannot change")
 	case state.OpRemove:
 		m, ok := all[c.Node.ID]
@@ -384,6 +398,7 @@ func (n *Node) prepare(ctx context.Context, c *state.Command) error {
 			return err
 		}
 		title = "Node " + m.Name + " was removed from the cluster"
+		log("removed node " + m.Name)
 	}
 	c.Notes = append([]state.Note(nil), c.Notes...)
 	if title != "" {

@@ -24,15 +24,20 @@ type peerKey struct{}
 // remoteOps are the changes other nodes may ask the leader for. The rest is
 // decided by the leader itself.
 var remoteOps = []state.Op{state.OpConfig, state.OpToken, state.OpJoin, state.OpNode, state.OpRemove, state.OpRotate,
-	state.OpSent, state.OpFailed, state.OpRetry}
+	state.OpSent, state.OpFailed, state.OpRetry,
+	// These say who asked for them, and the leader checks whether they may. Without
+	// anybody, they come from the command line of the other node.
+	state.OpEdit, state.OpUser, state.OpPassword, state.OpAccess, state.OpInvite, state.OpUninvite, state.OpAccept}
+
+var errNotAllowed = errors.New("not allowed")
 
 // apiHandler serves the other nodes. The connection has already proved which
 // member is asking.
 func (n *Node) apiHandler() http.Handler {
 	mux := http.NewServeMux()
 	handle(mux, "POST /command", func(ctx context.Context, c state.Command) (any, error) {
-		if !slices.Contains(remoteOps, c.Op) {
-			return nil, errors.New("not allowed")
+		if !slices.Contains(remoteOps, c.Op) || n.opt.like == "old" && c.Op.Needs() > 0 {
+			return nil, errNotAllowed
 		}
 		if c.Op == state.OpNode && (c.Node == nil || c.Node.ID != peerID(ctx)) {
 			return nil, errors.New("a node can only change its own record")
@@ -49,6 +54,14 @@ func (n *Node) apiHandler() http.Handler {
 		n.learn(peerID(ctx), g)
 		return n.gossip(), nil
 	})
+	if n.opt.like == "old" {
+		return mux
+	}
+	handle(mux, "POST /recent", func(ctx context.Context, q question) (any, error) { return n.store.Recent(ctx, q.Org, q.Period) })
+	handle(mux, "POST /history", func(ctx context.Context, q question) (any, error) {
+		return n.store.History(ctx, q.Org, q.Check, q.Period)
+	})
+	handle(mux, "POST /try", func(ctx context.Context, t trial) (any, error) { return n.tryCheck(ctx, t) })
 	return mux
 }
 

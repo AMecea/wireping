@@ -57,6 +57,8 @@ type Options struct {
 	Network   Network           // nil on a single node
 	Transport http.RoundTripper // for notifications, nil for the default
 	Timing    Timing
+
+	like string // for tests: "old" behaves like a version without accounts and the dashboard
 }
 
 type Node struct {
@@ -85,6 +87,9 @@ type Node struct {
 	removed    chan struct{}
 	restart    chan struct{}
 
+	formats sync.Mutex // see commitOnce
+	tests   tests
+
 	mu         sync.Mutex
 	conns      map[*peerConn]bool
 	paths      map[string]*path
@@ -106,7 +111,7 @@ func Open(opt Options) (*Node, error) {
 	n := &Node{opt: opt, raftConns: make(chan net.Conn), apiConns: make(chan net.Conn), handshakes: make(chan struct{}, maxHandshakes),
 		relays: make(chan struct{}, maxRelayed), stopped: make(chan struct{}), changedCh: make(chan struct{}, 1), linksCh: make(chan struct{}, 1),
 		removed: make(chan struct{}), restart: make(chan struct{}, 1), conns: map[*peerConn]bool{}, paths: map[string]*path{}, infos: map[string]info{},
-		suspicions: map[string]suspects{}, joins: map[string]int{}}
+		suspicions: map[string]suspects{}, joins: map[string]int{}, tests: newTests()}
 	if err := readJSON(opt.Dir, identityFile, &n.id); err != nil {
 		return nil, err
 	}
@@ -452,7 +457,21 @@ func (n *Node) try(ctx context.Context, c *state.Command) (res state.Result, err
 
 // commit saves a change as the leader.
 func (n *Node) commit(ctx context.Context, c *state.Command) (res state.Result, err error) {
+	for range 5 { // an edit is made again if another change was quicker
+		res, err = n.commitOnce(ctx, c)
+		if err != nil || c.Op != state.OpEdit || res.Error != state.ErrMeanwhile.Error() {
+			break
+		}
+	}
+	return res, err
+}
+
+func (n *Node) commitOnce(ctx context.Context, c *state.Command) (res state.Result, err error) {
 	cmd := *c // the caller may use it again
+	if c.Op.Needs() > 0 || c.Op == state.OpJoin {
+		n.formats.Lock() // an older version must not join while the others start to use something new
+		defer n.formats.Unlock()
+	}
 	if err := n.prepare(ctx, &cmd); err != nil {
 		return res, err
 	}
@@ -471,14 +490,22 @@ func (n *Node) commit(ctx context.Context, c *state.Command) (res state.Result, 
 	return f.Response().(state.Result), nil
 }
 
+// errUnknownPath means that the other node runs a version without this request.
+var errUnknownPath = errors.New("that node runs an older version: update it")
+
 // post sends a request to another node. All of them can safely be repeated.
 func (n *Node) post(ctx context.Context, client *http.Client, id, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return n.send(ctx, client, id, path, in, out)
+}
+
+// send is post with a time limit of the caller's own.
+func (n *Node) send(ctx context.Context, client *http.Client, id, path string, in, out any) error {
 	b, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://"+id+path, bytes.NewReader(b))
 	if err != nil {
 		return err
@@ -494,6 +521,8 @@ func (n *Node) post(ctx context.Context, client *http.Client, id, path string, i
 		return retryable{err}
 	case res.StatusCode == http.StatusMisdirectedRequest:
 		return retryable{errNoLeader}
+	case res.StatusCode == http.StatusNotFound:
+		return errUnknownPath
 	case res.StatusCode != http.StatusOK:
 		return errors.New(string(bytes.TrimSpace(body)))
 	case out == nil:

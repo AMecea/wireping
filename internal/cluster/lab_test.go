@@ -251,6 +251,7 @@ type machine struct {
 	dir  string
 	port *port
 	node *Node
+	like string       // see Options
 	stop func() error // waits for the end
 }
 
@@ -265,7 +266,7 @@ var fast = Timing{Election: 500 * time.Millisecond, Lease: 400 * time.Millisecon
 	Heartbeat: 100 * time.Millisecond, Live: time.Second, Offline: 2 * time.Second, Replace: 3 * time.Second, Claim: 1500 * time.Millisecond, KeySwitch: 200 * time.Millisecond}
 
 func (l *lab) options(m *machine) Options {
-	o := Options{Dir: m.dir, Version: "test", Transport: outbox{l.box, m.name}, Timing: fast}
+	o := Options{Dir: m.dir, Version: "test", Transport: outbox{l.box, m.name}, Timing: fast, like: m.like}
 	if m.port != nil {
 		o.Network = m.port
 	}

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"wireping/internal/config"
 	"wireping/internal/mesh"
 	"wireping/internal/pki"
 	"wireping/internal/state"
@@ -38,6 +39,7 @@ type joinRequest struct {
 	Endpoint  string
 	Gateway   string
 	Version   string
+	Format    int
 }
 
 type joinReply struct {
@@ -125,7 +127,7 @@ func (n *Node) admit(ctx context.Context, r joinRequest) (*joinReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res, err := n.Do(ctx, &state.Command{Op: state.OpJoin, Token: pki.HashSecret(r.Secret), Node: &state.Node{
-		Name: r.Name, Pin: pki.Pin(pub), Key: r.Key, Endpoint: r.Endpoint, Gateway: r.Gateway, Version: r.Version, Request: rand.Text()}})
+		Name: r.Name, Pin: pki.Pin(pub), Key: r.Key, Endpoint: r.Endpoint, Gateway: r.Gateway, Version: r.Version, Format: r.Format, Request: rand.Text()}})
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +152,10 @@ func (n *Node) admit(ctx context.Context, r joinRequest) (*joinReply, error) {
 
 // Join makes dir a node of the cluster that the token is for.
 func Join(ctx context.Context, dir, address, token, name, version string, network Network, public Public) error {
+	return join(ctx, dir, address, token, name, version, config.Format, network, public)
+}
+
+func join(ctx context.Context, dir, address, token, name, version string, format int, network Network, public Public) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
@@ -181,7 +187,7 @@ func Join(ctx context.Context, dir, address, token, name, version string, networ
 		return err
 	}
 	body, err := json.Marshal(joinRequest{Secret: tok.Secret(), Name: name, PublicKey: pub, Key: keys.Active,
-		Endpoint: self.Endpoint, Gateway: self.Gateway, Version: version})
+		Endpoint: self.Endpoint, Gateway: self.Gateway, Version: version, Format: format})
 	if err != nil {
 		return err
 	}

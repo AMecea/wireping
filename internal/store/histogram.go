@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"math"
 	"time"
 )
@@ -79,4 +80,14 @@ func decode(b []byte) (h Histogram) {
 		h[i], b = uint32(n), b[size:]
 	}
 	return h
+}
+
+// Other nodes get the short form too.
+func (h Histogram) MarshalJSON() ([]byte, error) { return json.Marshal(h.encode()) }
+
+func (h *Histogram) UnmarshalJSON(b []byte) error {
+	var short []byte
+	err := json.Unmarshal(b, &short)
+	*h = decode(short)
+	return err
 }

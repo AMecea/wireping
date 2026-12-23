@@ -32,7 +32,21 @@ func (n *Node) Admin(ctx context.Context) error {
 	}
 	mux := http.NewServeMux()
 	handle(mux, "POST /status", func(ctx context.Context, _ struct{}) (any, error) { return n.Status(ctx) })
-	handle(mux, "POST /apply", func(ctx context.Context, yaml []byte) (any, error) { return nil, n.Apply(ctx, yaml) })
+	handle(mux, "POST /apply", func(ctx context.Context, file []byte) (any, error) { return nil, n.Apply(ctx, file) })
+	handle(mux, "POST /apply/force", func(ctx context.Context, file []byte) (any, error) { return nil, n.apply(ctx, file, true) })
+	handle(mux, "POST /config", func(context.Context, struct{}) (any, error) { return n.export() })
+	handle(mux, "POST /user/add", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userAdd(ctx, r) })
+	handle(mux, "POST /user/password", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userPassword(ctx, r) })
+	handle(mux, "POST /user/disable", func(ctx context.Context, r UserRequest) (any, error) {
+		return nil, n.userAccess(ctx, r.Name, true, false)
+	})
+	handle(mux, "POST /user/enable", func(ctx context.Context, r UserRequest) (any, error) {
+		return nil, n.userAccess(ctx, r.Name, false, false)
+	})
+	handle(mux, "POST /user/remove", func(ctx context.Context, r UserRequest) (any, error) {
+		return nil, n.userAccess(ctx, r.Name, false, true)
+	})
+	handle(mux, "POST /user/list", func(context.Context, struct{}) (any, error) { return n.userList(), nil })
 	handle(mux, "POST /token", func(ctx context.Context, _ struct{}) (any, error) { return n.Token(ctx) })
 	handle(mux, "POST /remove", func(ctx context.Context, name string) (any, error) { return nil, n.Remove(ctx, name) })
 	handle(mux, "POST /rotate", func(ctx context.Context, name string) (any, error) { return nil, n.RotateKey(ctx, name) })

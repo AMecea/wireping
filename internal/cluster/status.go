@@ -58,25 +58,25 @@ type CheckStatus struct {
 	store.Summary          // as measured by this node
 }
 
-func (n *Node) Status(ctx context.Context) (*Status, error) {
+// Nodes returns the status without the checks.
+func (n *Node) Nodes(ctx context.Context) *Status {
 	out := &Status{Node: n.id.Name, Network: n.id.Network}
-	health := map[string]Health{}
+	leader, health := n.leaderHealth(ctx)
 	all := n.members()
-	if _, id := n.raft.LeaderWithID(); string(id) == n.id.ID {
-		out.Leader, health = n.id.Name, n.health()
-	} else if id != "" {
-		if n.post(ctx, n.api, string(id), "/health", struct{}{}, &health) == nil {
-			out.Leader = all[string(id)].Name
-		}
-	}
+	out.Leader = all[leader].Name
 	for _, m := range state.SortNodes(all) {
 		s := NodeStatus{Node: m, Health: health[m.ID], Direct: m.ID == n.id.ID}
 		n.path(m.ID, func(p *path) { s.Direct = s.Direct || time.Since(p.directOK) < 3*n.opt.Timing.Heartbeat })
 		out.Nodes = append(out.Nodes, s)
 	}
+	n.fsm.view(func(s *state.State) { out.Waiting = len(s.Notes) })
+	return out
+}
+
+func (n *Node) Status(ctx context.Context) (*Status, error) {
+	out := n.Nodes(ctx)
 	problems := map[[2]string][]string{}
 	n.fsm.view(func(s *state.State) {
-		out.Waiting = len(s.Notes)
 		for _, i := range s.Incidents {
 			if i.Open() {
 				problems[[2]string{i.Org, i.Check}] = append(problems[[2]string{i.Org, i.Check}], i.Kind+": "+i.Reason)
@@ -101,18 +101,48 @@ func (n *Node) Status(ctx context.Context) (*Status, error) {
 	return out, nil
 }
 
-// Apply validates a configuration and gives it to all nodes.
-func (n *Node) Apply(ctx context.Context, yaml []byte) error {
-	if _, err := config.Parse(yaml); err != nil {
-		return err
+// ErrEdited means that applying a file would undo changes from the dashboard.
+var ErrEdited = errors.New(`the configuration was changed in the dashboard since this file was made: get the current one with "wireping config", repeat your change there and apply that, or use -force to undo what others did`)
+
+// Apply validates the content of a file and gives it to all nodes.
+func (n *Node) Apply(ctx context.Context, file []byte) error { return n.apply(ctx, file, false) }
+
+func (n *Node) apply(ctx context.Context, file []byte, force bool) error {
+	for {
+		var current []byte
+		var index, edited uint64
+		n.fsm.view(func(s *state.State) { current, index, edited = s.Config, s.ConfigIndex, s.ConfigEdited })
+		yaml, revision, err := config.Fill(file, slices.Concat([]byte{}, current))
+		if err != nil {
+			return err
+		}
+		if _, err := config.Parse(yaml); err != nil {
+			return err
+		}
+		if string(current) == string(yaml) {
+			return nil
+		}
+		if revision < edited && !force {
+			return ErrEdited
+		}
+		_, err = n.Do(ctx, &state.Command{Op: state.OpConfig, Config: yaml, Base: index})
+		if err == nil || err.Error() != state.ErrMeanwhile.Error() {
+			return err
+		}
+		select { // look again at what the others did
+		case <-ctx.Done():
+			return err
+		case <-time.After(n.opt.Timing.Election / 20):
+		}
 	}
-	same := false
-	n.fsm.view(func(s *state.State) { same = string(s.Config) == string(yaml) })
-	if same {
-		return nil
-	}
-	_, err := n.Do(ctx, &state.Command{Op: state.OpConfig, Config: yaml})
-	return err
+}
+
+// export returns the configuration as a file for Apply, without secrets.
+func (n *Node) export() ([]byte, error) {
+	var current []byte
+	var index uint64
+	n.fsm.view(func(s *state.State) { current, index = s.Config, s.ConfigIndex })
+	return config.Export(current, index)
 }
 
 // find accepts a node's name or ID.

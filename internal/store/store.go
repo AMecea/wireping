@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -35,16 +36,17 @@ CREATE TABLE IF NOT EXISTS hourly (
 `
 
 type Store struct {
-	db  *sql.DB
-	pks map[[2]string]int64
+	db    *sql.DB
+	read  *sql.DB       // for people looking at results, who must not hold up new ones
+	saved atomic.Uint64 // results since the start
 }
 
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "wireping.db")+
-		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
+	file := "file:" + filepath.Join(dir, "wireping.db") + "?_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", file+"&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +55,21 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	return &Store{db: db, pks: map[[2]string]int64{}}, nil
+	// With a write-ahead log, reading and writing do not wait for each other.
+	read, err := sql.Open("sqlite", file+"&_pragma=query_only(1)&_pragma=cache_size(-1000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	read.SetMaxOpenConns(2)
+	read.SetConnMaxIdleTime(time.Minute)
+	return &Store{db: db, read: read}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
+
+// Saved grows with every new result.
+func (s *Store) Saved() uint64 { return s.saved.Load() }
 
 func (s *Store) tx(f func(*sql.Tx) error) error {
 	tx, err := s.db.Begin()
@@ -78,6 +91,7 @@ func (s *Store) Register(org, id string) (pk int64, err error) {
 }
 
 func (s *Store) AddResult(pk int64, r probe.Result) error {
+	defer s.saved.Add(1)
 	return s.tx(func(tx *sql.Tx) error {
 		us := time.Duration.Microseconds
 		t := r.Timing
@@ -143,7 +157,7 @@ type Summary struct {
 func (s *Store) Summary(org, id string, since time.Time) (out Summary, err error) {
 	var pk int64
 	var cert sql.NullInt64
-	err = s.db.QueryRow(`SELECT pk, cert_expires FROM checks WHERE org = ? AND id = ?`, org, id).Scan(&pk, &cert)
+	err = s.read.QueryRow(`SELECT pk, cert_expires FROM checks WHERE org = ? AND id = ?`, org, id).Scan(&pk, &cert)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	} else if err != nil {
@@ -153,14 +167,14 @@ func (s *Store) Summary(org, id string, since time.Time) (out Summary, err error
 		out.CertExpires = time.Unix(cert.Int64, 0)
 	}
 	var last int64
-	err = s.db.QueryRow(`SELECT at, IFNULL(failure, ''), IFNULL(error, '') FROM results WHERE check_pk = ? ORDER BY at DESC LIMIT 1`, pk).
+	err = s.read.QueryRow(`SELECT at, IFNULL(failure, ''), IFNULL(error, '') FROM results WHERE check_pk = ? ORDER BY at DESC LIMIT 1`, pk).
 		Scan(&last, &out.Failure, &out.Error)
 	if err == nil {
 		out.Last = time.UnixMilli(last)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
-	rows, err := s.db.Query(`SELECT runs, good, times FROM hourly WHERE check_pk = ? AND hour >= ?`, pk, since.Truncate(time.Hour).Unix())
+	rows, err := s.read.Query(`SELECT runs, good, times FROM hourly WHERE check_pk = ? AND hour >= ?`, pk, since.Truncate(time.Hour).Unix())
 	if err != nil {
 		return out, err
 	}

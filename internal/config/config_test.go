@@ -217,7 +217,7 @@ func TestNewChecksHaveRevisionsAndNeedUpdatedNodes(t *testing.T) {
 			t.Errorf("%q and %q have the same revision", check, seen[rev])
 		}
 		seen[rev] = check
-		if c.Needs() != Format {
+		if c.Needs() != 1 {
 			t.Errorf("%q would be sent to nodes that cannot read it", check)
 		}
 	}

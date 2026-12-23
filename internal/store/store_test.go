@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -101,5 +102,45 @@ func TestResultsAndRetention(t *testing.T) {
 	s.db.QueryRow(`SELECT (SELECT count(*) FROM results), (SELECT count(DISTINCT hour) FROM hourly)`).Scan(&results, &hours)
 	if results != 10 || hours < 2 || hours > 3 { // 8 days old: only its summary is kept
 		t.Errorf("after pruning: %d results, %d hours", results, hours)
+	}
+}
+
+// Checks must not wait for somebody who looks at the dashboard.
+func TestReadingDoesNotHoldUpResults(t *testing.T) {
+	s := open(t)
+	pk, err := s.Register("acme", "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	for i := range 10 {
+		if err := s.AddResult(pk, probe.Result{At: at.Add(time.Duration(i) * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var busy []*sql.Rows
+	for range 2 { // every connection for reading is in the middle of something
+		rows, err := s.read.Query(`SELECT at FROM results`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Next()
+		busy = append(busy, rows)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.AddResult(pk, probe.Result{At: at.Add(time.Second)}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("saving a result waits for readers")
+	}
+	for _, rows := range busy {
+		rows.Close()
+	}
+	if _, err := s.read.Exec(`DELETE FROM results`); err == nil {
+		t.Error("connections for reading can write")
 	}
 }
