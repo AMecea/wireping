@@ -45,14 +45,15 @@ type sessions struct {
 	account    *limit.Limiter // failed attempts for one name from one place
 	everywhere *limit.Limiter // failed attempts for one name from everywhere
 	device     *limit.Limiter // failed attempts from a browser that signed in before
-	invites    *limit.Limiter // failed attempts to guess an invitation
+	invites    *limit.Limiter // failed attempts to guess an invitation, or a free name with one
+	hashing    *crowd         // so that nobody keeps the few places for hashes busy
 }
 
 func newSessions(n *cluster.Node) *sessions {
 	return &sessions{node: n, key: n.Derive("devices"), now: time.Now, all: map[[32]byte]session{},
 		name:    "wireping-" + hex.EncodeToString(n.Derive("cookie " + n.ID()))[:8],
 		address: limit.New(30, 10*time.Second), account: limit.New(10, 30*time.Second), everywhere: limit.New(50, 20*time.Second),
-		device: limit.New(10, 30*time.Second), invites: limit.New(20, 10*time.Second)}
+		device: limit.New(10, 30*time.Second), invites: limit.New(20, 10*time.Second), hashing: newCrowd(100, 2)}
 }
 
 // open starts a session and returns its token.
@@ -156,12 +157,14 @@ func (s *server) knownDevice(r *http.Request, name string) (nonce string, ok boo
 	return nonce, hmac.Equal([]byte(c.Value), []byte(s.sessions.proof(name, nonce)))
 }
 
-// tooMany tells how long to wait after too many failed attempts.
-type tooMany time.Duration
+// tooMany tells how long to wait.
+type tooMany struct {
+	wait time.Duration
+	of   string
+}
 
 func (t tooMany) Error() string {
-	wait := time.Duration(t).Round(time.Second)
-	return fmt.Sprintf("too many failed attempts, try again in %d seconds", max(int(wait.Seconds()), 1))
+	return fmt.Sprintf("too many %s, try again in %d seconds", t.of, max(int(t.wait.Round(time.Second).Seconds()), 1))
 }
 
 // take uses a try of each limiter up, or none of them. The result gives them back.
@@ -175,7 +178,7 @@ func take(keys map[*limit.Limiter]string) (give func(), err error) {
 	for l, key := range keys {
 		if wait := l.Take(key); wait > 0 {
 			give()
-			return nil, tooMany(wait)
+			return nil, tooMany{wait, "failed attempts"}
 		}
 		taken = append(taken, l)
 	}
@@ -192,9 +195,15 @@ func (s *server) signIn(c *call) (any, error) {
 	}
 	name, from := strings.ToLower(strings.TrimSpace(in.Name)), s.client(c.r)
 	keys := map[*limit.Limiter]string{s.sessions.address: from, s.sessions.account: from + " " + name, s.sessions.everywhere: name}
+	one := from + " " + name
 	if nonce, ok := s.knownDevice(c.r, name); ok {
-		keys = map[*limit.Limiter]string{s.sessions.device: nonce}
+		keys, one = map[*limit.Limiter]string{s.sessions.device: nonce}, nonce
 	}
+	done, ok := s.sessions.hashing.enter(one)
+	if !ok {
+		return nil, password.ErrBusy
+	}
+	defer done()
 	// A try is used up before the password is checked, so that many at the same
 	// time do not get around the limit.
 	give, err := take(keys)
@@ -235,6 +244,11 @@ func (s *server) changePassword(c *call) (any, error) {
 	if err := c.read(&in); err != nil {
 		return nil, err
 	}
+	done, ok := s.sessions.hashing.enter(c.actor.User)
+	if !ok {
+		return nil, password.ErrBusy
+	}
+	defer done()
 	give, err := take(map[*limit.Limiter]string{s.sessions.account: "change " + c.actor.User})
 	if err != nil {
 		return nil, err
@@ -283,7 +297,11 @@ func (s *server) accept(c *call) (any, error) {
 	if _, err := s.node.Invited(in.Token); err != nil {
 		return nil, err
 	}
-	give()
+	done, ok := s.sessions.hashing.enter(in.Token)
+	if !ok {
+		return nil, password.ErrBusy
+	}
+	defer done()
 	if in.SignedIn {
 		if c.actor == nil {
 			return nil, state.ErrSignIn
@@ -291,12 +309,14 @@ func (s *server) accept(c *call) (any, error) {
 		if err := s.node.Accept(c.r.Context(), c.actor, in.Token, "", ""); err != nil {
 			return nil, err
 		}
+		give()
 		u, err := s.node.Who(c.actor)
 		return s.about(u), err
 	}
 	if err := s.node.Accept(c.r.Context(), nil, in.Token, in.Name, in.Password); err != nil {
-		return nil, err
+		return nil, err // counts as failed: trying names tells which ones exist
 	}
+	give()
 	a, err := s.node.SignIn(c.r.Context(), in.Name, in.Password)
 	if err != nil {
 		return nil, err

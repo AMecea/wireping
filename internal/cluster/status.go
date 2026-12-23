@@ -102,7 +102,7 @@ func (n *Node) Status(ctx context.Context) (*Status, error) {
 }
 
 // ErrEdited means that applying a file would undo changes from the dashboard.
-var ErrEdited = errors.New(`the configuration was changed in the dashboard since this file was made: get the current one with "wireping config", repeat your change there and apply that, or use -force to undo what others did`)
+var ErrEdited = errors.New(`the configuration was changed in the dashboard and this file does not have that change: get the current one with "wireping config", repeat your change there and apply that, or use -force to undo what others did`)
 
 // Apply validates the content of a file and gives it to all nodes.
 func (n *Node) Apply(ctx context.Context, file []byte) error { return n.apply(ctx, file, false) }
@@ -122,10 +122,13 @@ func (n *Node) apply(ctx context.Context, file []byte, force bool) error {
 		if string(current) == string(yaml) {
 			return nil
 		}
-		if revision < edited && !force {
-			return ErrEdited
+		if revision < edited {
+			if !force {
+				return ErrEdited
+			}
+			edited = 0 // the changes are gone, and files without a revision rule again
 		}
-		_, err = n.Do(ctx, &state.Command{Op: state.OpConfig, Config: yaml, Base: index})
+		_, err = n.Do(ctx, &state.Command{Op: state.OpConfig, Config: yaml, Base: index, Edited: edited})
 		if err == nil || err.Error() != state.ErrMeanwhile.Error() {
 			return err
 		}

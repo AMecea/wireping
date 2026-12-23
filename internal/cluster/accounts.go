@@ -48,6 +48,9 @@ var ErrPassword = errors.New("the user name or the password is wrong")
 // SignIn checks a password. It only needs this node, so people can look at the
 // dashboard even when the cluster has no majority.
 func (n *Node) SignIn(ctx context.Context, name, pass string) (*state.Actor, error) {
+	if !n.Ready() {
+		return nil, ErrStarting
+	}
 	var u state.User
 	n.fsm.view(func(s *state.State) { u, _ = s.UserNamed(userName(name)) })
 	ok, err := password.Matches(ctx, u.Password, pass)
@@ -215,6 +218,9 @@ func (n *Node) Uninvite(ctx context.Context, a *state.Actor, org, id string) err
 
 // Invited returns what an invitation is for.
 func (n *Node) Invited(secret string) (i state.Invite, err error) {
+	if !n.Ready() {
+		return i, ErrStarting
+	}
 	n.fsm.view(func(s *state.State) { i, err = s.Invited(hashOf(secret), time.Now()) })
 	return i, err
 }
@@ -232,6 +238,9 @@ func (n *Node) Accept(ctx context.Context, a *state.Actor, secret, name, pass st
 	name = userName(name)
 	if err := checkUserName(name); err != nil {
 		return err
+	}
+	if _, err := n.userNamed(name); err == nil {
+		return state.Taken(name)
 	}
 	hash, err := password.Hash(ctx, pass)
 	if err != nil {
@@ -342,7 +351,11 @@ func (n *Node) prepareAccounts(ctx context.Context, c *state.Command) (err error
 				err = errors.New("invalid request")
 				return
 			}
-			if x.Role != "" {
+			if x.Grant && x.Org == config.PlatformOrg {
+				err = errors.New("invalid request")
+				return
+			}
+			if x.Role != "" || x.Grant {
 				if err = validRole(x.Org, x.Role); err != nil {
 					return
 				}
@@ -361,7 +374,10 @@ func (n *Node) prepareAccounts(ctx context.Context, c *state.Command) (err error
 				err = errors.New("say who the invitation is for, in at most 100 characters")
 				return
 			}
-			i.By = who
+			i.By, i.From = who, ""
+			if c.Actor != nil {
+				i.From = c.Actor.User
+			}
 			log(i.Org, "invited %s as %s", i.Note, i.Role)
 		case state.OpUninvite:
 			if c.Invite == nil {
@@ -396,7 +412,10 @@ func accessChange(u state.User, x state.Access) string {
 			role = state.Admin
 		}
 	}
+	_, member := u.Orgs[x.Org]
 	switch {
+	case x.Grant && !member:
+		return fmt.Sprintf("gave %s access as %s", u.Name, x.Role)
 	case x.Remove:
 		return "removed " + u.Name
 	case x.Disabled && !disabled:
@@ -480,6 +499,9 @@ func (n *Node) userAdd(ctx context.Context, r UserRequest) error {
 	if err := checkUserName(r.Name); err != nil {
 		return err
 	}
+	if _, err := n.userNamed(r.Name); err == nil {
+		return fmt.Errorf("%w: let them into another organization with wireping user grant", state.Taken(r.Name))
+	}
 	hash, err := password.Hash(ctx, r.Password)
 	if err != nil {
 		return err
@@ -516,6 +538,28 @@ func (n *Node) userAccess(ctx context.Context, name string, disabled, remove boo
 		x.Role = state.Admin
 	}
 	return n.change(ctx, &state.Command{Op: state.OpAccess, Access: x})
+}
+
+// userGrant lets somebody into another organization, or changes their role there.
+func (n *Node) userGrant(ctx context.Context, r UserRequest) error {
+	return n.membership(ctx, r.Name, state.Access{Org: r.Org, Role: r.Role, Grant: true})
+}
+
+// userRevoke takes somebody out of one organization.
+func (n *Node) userRevoke(ctx context.Context, r UserRequest) error {
+	return n.membership(ctx, r.Name, state.Access{Org: r.Org, Remove: true})
+}
+
+func (n *Node) membership(ctx context.Context, name string, x state.Access) error {
+	u, err := n.userNamed(name)
+	if err != nil {
+		return err
+	}
+	if _, member := u.Orgs[x.Org]; x.Remove && !member {
+		return fmt.Errorf("%s is not a member of %s", name, x.Org)
+	}
+	x.User = u.ID
+	return n.change(ctx, &state.Command{Op: state.OpAccess, Access: &x})
 }
 
 func (n *Node) userNamed(name string) (u state.User, err error) {

@@ -100,7 +100,7 @@ func (p *Prober) http(ctx context.Context, r *Result, seen *seenCert) error {
 	if err != nil {
 		return fmt.Errorf("response was cut off: %w", err)
 	}
-	return match(&c.Expect, res, body)
+	return p.match(ctx, res, body)
 }
 
 func hostPort(u *url.URL) string {
@@ -116,7 +116,9 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 // match reports the first expectation the response does not meet.
-func match(e *config.Expect, res *http.Response, body []byte) error {
+func (p *Prober) match(ctx context.Context, res *http.Response, body []byte) error {
+	e := &p.check.Expect
+	show := func(got string) string { return clean(p.hide(got), 100) } // before it is cut off in the middle of a secret
 	if !slices.ContainsFunc(e.Status, func(s config.StatusRange) bool {
 		return res.StatusCode >= s.Min && res.StatusCode <= s.Max
 	}) {
@@ -124,14 +126,18 @@ func match(e *config.Expect, res *http.Response, body []byte) error {
 	}
 	for _, k := range sortedKeys(e.Headers) {
 		if got := strings.Join(res.Header.Values(k), ", "); !strings.Contains(strings.ToLower(got), strings.ToLower(e.Headers[k])) {
-			return fmt.Errorf("header %s is %q, expected %q", k, clean(got, 100), e.Headers[k])
+			return fmt.Errorf("header %s is %q, expected %q", k, show(got), e.Headers[k])
 		}
 	}
 	if e.BodyContains != "" && !bytes.Contains(body, []byte(e.BodyContains)) {
 		return fmt.Errorf("response does not contain %q", e.BodyContains)
 	}
-	if e.BodyMatches != nil && !e.BodyMatches.Match(body) {
-		return fmt.Errorf("response does not match %q", e.BodyMatches)
+	if e.BodyMatches != nil {
+		if ok, err := e.BodyMatches.MatchWithin(ctx, body); err != nil {
+			return errors.New("the response arrived, but comparing it with the pattern took too long")
+		} else if !ok {
+			return fmt.Errorf("response does not match %q", e.BodyMatches)
+		}
 	}
 	if len(e.JSON) == 0 {
 		return nil
@@ -149,7 +155,7 @@ func match(e *config.Expect, res *http.Response, body []byte) error {
 			return fmt.Errorf("JSON has no value at %s", path)
 		}
 		if g, w := scalar(got), scalar(e.JSON[path]); g != w {
-			return fmt.Errorf("JSON %s is %s, expected %s", path, clean(g, 100), w)
+			return fmt.Errorf("JSON %s is %s, expected %s", path, show(g), w)
 		}
 	}
 	return nil

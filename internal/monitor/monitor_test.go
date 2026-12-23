@@ -359,7 +359,7 @@ func TestAlertsForEveryProtocol(t *testing.T) {
 			h.restart(0)
 			o := h.cfg.Organizations[0]
 			for range confirmations {
-				h.handle(probe.New(o.Checks[0], o.AllowPrivate).Run(t.Context()))
+				h.handle(probe.New(o.Checks[0], o.AllowPrivate, o.Hides().Clean).Run(t.Context()))
 			}
 			h.judge()
 			for _, i := range h.state.Incidents {

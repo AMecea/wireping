@@ -55,6 +55,8 @@ A cluster:
 People who use the dashboard:
   user add NAME -platform                    add an admin of everything
   user add NAME -org ORG -role ROLE          add a viewer or admin of ORG
+  user grant NAME -org ORG -role ROLE        let somebody into another ORG as well
+  user revoke NAME -org ORG                  and out again
   user password NAME                         set a new password
   user disable|enable|remove NAME
   user list
@@ -377,10 +379,10 @@ func users(o *options) error {
 	if len(o.args) > 0 {
 		what = o.args[0]
 	}
-	if known := []string{"add", "password", "disable", "enable", "remove"}; what == "list" && len(o.args) == 1 {
+	if known := []string{"add", "grant", "revoke", "password", "disable", "enable", "remove"}; what == "list" && len(o.args) == 1 {
 		return listUsers(o)
 	} else if len(o.args) != 2 || !slices.Contains(known, what) {
-		return errors.New("use: wireping user add|password|disable|enable|remove NAME, or wireping user list")
+		return errors.New("use: wireping user add|grant|revoke|password|disable|enable|remove NAME, or wireping user list")
 	}
 	r := cluster.UserRequest{Name: o.args[1], Org: o.org, Role: state.Role(o.role)}
 	if what == "add" {
@@ -390,6 +392,9 @@ func users(o *options) error {
 		if o.platform {
 			r.Org = config.PlatformOrg
 		}
+	}
+	if (what == "grant" || what == "revoke") && (o.platform || o.org == "" || (o.role == "") != (what == "revoke")) {
+		return errors.New("use: wireping user grant NAME -org ORG -role viewer, or -role admin, or wireping user revoke NAME -org ORG")
 	}
 	if err := o.use(); err != nil {
 		return err
@@ -403,7 +408,7 @@ func users(o *options) error {
 	if err := cluster.Call(o.data, "/user/"+what, r, nil); err != nil {
 		return err
 	}
-	fmt.Println(map[string]string{"add": "added", "password": "set a new password for", "disable": "disabled", "enable": "enabled", "remove": "removed"}[what], r.Name)
+	fmt.Println(map[string]string{"add": "added", "grant": "gave access to", "revoke": "took access from", "password": "set a new password for", "disable": "disabled", "enable": "enabled", "remove": "removed"}[what], r.Name)
 	return nil
 }
 
@@ -531,7 +536,7 @@ func test(o *options) error {
 			if org.ID+"/"+c.ID != o.args[0] {
 				continue
 			}
-			r := probe.New(c, org.AllowPrivate).Run(context.Background())
+			r := probe.New(c, org.AllowPrivate, org.Hides().Clean).Run(context.Background())
 			ms := func(d time.Duration) string { return d.Round(100 * time.Microsecond).String() }
 			t := r.Timing
 			fmt.Printf("%s\n  DNS %s, connect %s, TLS %s, wait %s, download %s, total %s\n",

@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"wireping/internal/config"
@@ -21,9 +22,23 @@ const (
 type tests struct {
 	each *limit.Limiter // by user
 	slot chan struct{}
+
+	mu   sync.Mutex
+	orgs map[string]chan struct{} // one at a time, so that a slow one only holds up its own organization
 }
 
-func newTests() tests { return tests{limit.New(10, 6*time.Second), make(chan struct{}, 2)} }
+func newTests() *tests {
+	return &tests{each: limit.New(10, 6*time.Second), slot: make(chan struct{}, 4), orgs: map[string]chan struct{}{}}
+}
+
+func (t *tests) of(org string) chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.orgs[org] == nil {
+		t.orgs[org] = make(chan struct{}, 1)
+	}
+	return t.orgs[org]
+}
 
 // ErrOften means that somebody has to wait before the next try.
 var ErrOften = errors.New("too many tests in a short time, wait a minute")
@@ -58,21 +73,15 @@ func (n *Node) tryCheck(ctx context.Context, t trial) (Trial, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, testTime)
 	defer cancel()
-	select {
-	case n.tests.slot <- struct{}{}:
-		defer func() { <-n.tests.slot }()
-	case <-ctx.Done():
-		return refuse(errors.New("this node is busy with other tests"))
+	for _, slot := range []chan struct{}{n.tests.of(t.Org), n.tests.slot} {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return refuse(errors.New("this node is busy with other tests"))
+		}
 	}
-	r := probe.New(check, org.AllowPrivate).Run(ctx)
-	hide := org.Hides()
-	r.Error = hide.Clean(r.Error)
-	if r.Cert != nil {
-		cert := *r.Cert
-		cert.Issuer = hide.Clean(cert.Issuer)
-		r.Cert = &cert
-	}
-	return Trial{Result: r}, nil
+	return Trial{Result: probe.New(check, org.AllowPrivate, org.Hides().Clean).Run(ctx)}, nil
 }
 
 // Test runs a check from every node without saving it or alerting.

@@ -163,7 +163,7 @@ func TestExchangeEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	start := time.Now()
-	New(check(t, "type: udp, address: '"+address+"', send: x, expect: {reply_contains: x}"), loopback).Run(ctx)
+	New(check(t, "type: udp, address: '"+address+"', send: x, expect: {reply_contains: x}"), loopback, asIs).Run(ctx)
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %s", took)
 	}

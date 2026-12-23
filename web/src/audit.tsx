@@ -2,7 +2,7 @@ import { type Audit, inOrg, type Org } from './api.ts'
 import { second } from './format.ts'
 import { useData } from './live.ts'
 import { go, href, type Route } from './route.ts'
-import { Empty, Page, Show } from './ui.tsx'
+import { Empty, Page, Show, scrolls } from './ui.tsx'
 
 export function AuditLog({ org, platform, route }: { org: Org; platform: boolean; route: Route }) {
   const limit = Number(route.query.get('limit')) || 50
@@ -13,7 +13,7 @@ export function AuditLog({ org, platform, route }: { org: Org; platform: boolean
       <Show from={found}>
         {(d) => d.entries.length === 0 ? <Empty>Nothing yet.</Empty> : (
           <>
-            <div className="scroll">
+            <div {...scrolls('Audit log')}>
               <table>
                 <thead><tr><th scope="col">When</th><th scope="col">Who</th>{platform && <th scope="col">Where</th>}<th scope="col">What</th></tr></thead>
                 <tbody>

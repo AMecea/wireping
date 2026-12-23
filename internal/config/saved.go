@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -45,6 +46,50 @@ func hiddenFields(top *yaml.Node, f func(place string, m *yaml.Node, name string
 			for i := 0; i+1 < len(secrets.Content); i += 2 {
 				name := secrets.Content[i].Value
 				f(place+" secret "+name, secrets, name)
+			}
+		}
+		if checks := field(o, "checks"); checks != nil {
+			for _, c := range checks.Content {
+				hiddenInCheck(place, c, f)
+			}
+		}
+	}
+}
+
+// hiddenInCheck finds what the dashboard does not show either. A value that uses
+// ${secret:...} tells nothing.
+func hiddenInCheck(place string, c *yaml.Node, f func(string, *yaml.Node, string)) {
+	name := ""
+	if id := field(c, "id"); id != nil {
+		name = id.Value
+	} else if n := field(c, "name"); n != nil {
+		name = slug(n.Value)
+	}
+	place += " check " + name
+	hide := func(m *yaml.Node, name string) {
+		n := field(m, name)
+		if n == nil {
+			return
+		}
+		if b, _ := yaml.Marshal(n); !strings.Contains(string(b), "${secret:") {
+			f(place, m, name)
+		}
+	}
+	hide(c, "send")
+	hide(c, "send_hex")
+	r := field(c, "request")
+	if r == nil {
+		return
+	}
+	for _, name := range []string{"body", "bearer_token", "client_certificate"} {
+		hide(r, name)
+	}
+	hide(field(r, "basic_auth"), "username")
+	hide(field(r, "basic_auth"), "password")
+	if headers := field(r, "headers"); headers != nil && headers.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(headers.Content); i += 2 {
+			if name := headers.Content[i].Value; !harmless(name) {
+				hide(headers, name)
 			}
 		}
 	}
@@ -103,16 +148,20 @@ func Fill(file, current []byte) ([]byte, uint64, error) {
 		if n == nil || n.Value != Saved {
 			return
 		}
-		value := have[place+" "+name]
-		if current == nil {
-			value = scalarNode("https://hooks.slack.com/")
-		}
-		if value == nil {
-			errs = append(errs, fmt.Errorf("line %d: there is no saved value for %s", n.Line, place))
-			return
-		}
-		set(m, name, value)
 		changed = true
+		value := have[place+" "+name]
+		switch {
+		case current == nil && name == "client_certificate":
+			set(m, name, "")
+		case current == nil && name == "send_hex":
+			set(m, name, "00")
+		case current == nil:
+			set(m, name, "https://hooks.slack.com/")
+		case value == nil:
+			errs = append(errs, fmt.Errorf("line %d: there is no saved value for %s", n.Line, place))
+		default:
+			set(m, name, value)
+		}
 	})
 	if err := errors.Join(errs...); err != nil || !changed {
 		return file, revision, err

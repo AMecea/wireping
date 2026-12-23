@@ -37,6 +37,8 @@ func (n *Node) Admin(ctx context.Context) error {
 	handle(mux, "POST /config", func(context.Context, struct{}) (any, error) { return n.export() })
 	handle(mux, "POST /user/add", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userAdd(ctx, r) })
 	handle(mux, "POST /user/password", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userPassword(ctx, r) })
+	handle(mux, "POST /user/grant", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userGrant(ctx, r) })
+	handle(mux, "POST /user/revoke", func(ctx context.Context, r UserRequest) (any, error) { return nil, n.userRevoke(ctx, r) })
 	handle(mux, "POST /user/disable", func(ctx context.Context, r UserRequest) (any, error) {
 		return nil, n.userAccess(ctx, r.Name, true, false)
 	})

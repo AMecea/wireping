@@ -35,7 +35,7 @@ type State struct {
 	Sent        map[string]time.Time // keys of messages that must never repeat
 
 	Format       int    // known to all members
-	ConfigEdited uint64 // log position of the last change in the dashboard since a file was applied, or 0
+	ConfigEdited uint64 // log position of the last change in the dashboard that Config still has, or 0
 	Users        map[string]User
 	NextUser     int
 	Invites      map[string]Invite // by hash of their secret
@@ -136,7 +136,7 @@ type Command struct {
 	Actor  *Actor   `json:",omitempty"`
 	Edit   []byte   `json:",omitempty"` // a change for the leader to make, which it replaces with Config
 	Base   uint64   `json:",omitempty"` // ConfigIndex that Config was made from
-	Force  bool     `json:",omitempty"`
+	Edited uint64   `json:",omitempty"` // ConfigEdited of a file that has the changes from the dashboard
 	Org    string   `json:",omitempty"`
 	Orgs   []string `json:",omitempty"` // all that Config has
 	User   *User    `json:",omitempty"`
@@ -192,7 +192,7 @@ func (s *State) apply(index uint64, c *Command, r *Result) error {
 			if c.Base != s.ConfigIndex {
 				return ErrMeanwhile
 			}
-			s.ConfigEdited = 0
+			s.ConfigEdited = c.Edited
 			s.keepMembersOf(c.Orgs)
 		}
 		s.Config, s.ConfigIndex = c.Config, index
@@ -412,10 +412,24 @@ func (s *State) prune(now time.Time) {
 	slices.SortFunc(done, func(a, b Incident) int {
 		return cmp.Or(b.Resolved.Compare(a.Resolved), cmp.Compare(a.ID, b.ID)) // newest first
 	})
-	for n, i := range done {
-		if n >= maxIncidents || i.Resolved.Before(old) {
+	kept, count, total := map[string][]string{}, map[string]int{}, 0
+	for _, i := range done {
+		if i.Resolved.Before(old) {
 			delete(s.Incidents, i.ID)
+			continue
 		}
+		org := i.Org
+		if s.Format < 2 { // as older members do it
+			org = ""
+		}
+		kept[org] = append(kept[org], i.ID)
+		count[org]++
+		total++
+	}
+	for ; total > maxIncidents; total-- {
+		org := fullest(count)
+		count[org]--
+		delete(s.Incidents, kept[org][count[org]])
 	}
 	maps.DeleteFunc(s.Sent, func(_ string, at time.Time) bool { return at.Before(old) })
 	maps.DeleteFunc(s.Tokens, func(_ string, until time.Time) bool { return now.After(until) })

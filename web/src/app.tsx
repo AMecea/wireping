@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Account, Invited, SignIn } from './account.tsx'
+import { Account, Invited, SignIn, Starting } from './account.tsx'
 import { call, type Me, type Org, signedOut } from './api.ts'
 import { AuditLog } from './audit.tsx'
 import { Certificates } from './certificates.tsx'
@@ -40,7 +40,8 @@ export function App() {
   }, [live.state, load])
 
   if (!me) return <main className="alone">{error ? <><Problem>{error}</Problem><button type="button" onClick={load}>Try again</button></> : <p role="status">Loading…</p>}</main>
-  if (first === 'invite') return <main className="alone"><Invited token={page} me={me} done={(m) => { setMe(m); go('#/', true) }} /></main>
+  if (me.starting) return <main className="alone"><Starting me={me} done={setMe} /></main>
+  if (first === 'invite') return <main className="alone"><Invited key={page} token={page} me={me} change={setMe} done={(m) => { setMe(m); go('#/', true) }} /></main>
   if (me.signIn) return <main className="alone"><SignIn me={me} done={setMe} /></main>
 
   const platform = org?.id === PLATFORM.id
@@ -71,7 +72,7 @@ export function App() {
         {first === 'account' ? <Account me={me} done={setMe} />
           : !org ? <Page title="No organization"><Empty>You do not belong to an organization. Ask an admin for an invitation.</Empty></Page>
           : !known ? <NotFound />
-          : <Content key={org.id + '/' + page + '/' + id} org={org} page={page} id={id} platform={platform} canLimit={me.platform} route={route} />}
+          : <Content key={org.id + '/' + page + '/' + id} org={org} page={page} id={id} platform={platform} canLimit={me.platform} orgs={me.organizations} route={route} />}
       </main>
       <footer>WirePing {me.version}, shown by node {me.node}</footer>
     </LiveContext>
@@ -82,7 +83,7 @@ function NotFound() {
   return <Page title="Not found"><Empty>There is no such page, or you may not see it.</Empty></Page>
 }
 
-function Content({ org, page, id, platform, canLimit, route }: { org: Org; page: string; id: string; platform: boolean; canLimit: boolean; route: ReturnType<typeof parse> }) {
+function Content({ org, page, id, platform, canLimit, orgs, route }: { org: Org; page: string; id: string; platform: boolean; canLimit: boolean; orgs: Org[]; route: ReturnType<typeof parse> }) {
   const admin = org.role === 'admin'
   switch (page) {
     case '': return platform ? <Organizations /> : <Overview org={org} route={route} />
@@ -93,7 +94,7 @@ function Content({ org, page, id, platform, canLimit, route }: { org: Org; page:
     case 'new': if (!platform && admin) return <Editor org={org} id="" />; break
     case 'edit': if (!platform && admin && id) return <Editor org={org} id={id} />; break
     case 'settings': if (!platform && admin) return <Settings org={org} canLimit={canLimit} />; break
-    case 'members': if (admin) return <Members org={org} platform={platform} />; break
+    case 'members': if (admin) return <Members org={org} platform={platform} orgs={orgs} />; break
     case 'audit': if (admin) return <AuditLog org={org} platform={platform} route={route} />; break
   }
   return <NotFound />

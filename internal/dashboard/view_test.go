@@ -138,7 +138,7 @@ func TestCache(t *testing.T) {
 	c := newCache()
 	var fills atomic.Int32
 	get := func(ctx context.Context, key string) (int, error) {
-		return cached(ctx, c, key, func(context.Context) int { time.Sleep(50 * time.Millisecond); return int(fills.Add(1)) })
+		return cached(ctx, c, "acme", key, func(context.Context) int { time.Sleep(50 * time.Millisecond); return int(fills.Add(1)) })
 	}
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -154,11 +154,22 @@ func TestCache(t *testing.T) {
 		})
 	}
 	wg.Wait()
+
+	// Many different pages of one organization wait for each other, and not others for them.
 	for i := range 40 {
-		wg.Go(func() { get(context.Background(), string(rune('b'+i))) })
+		wg.Go(func() {
+			if _, err := get(context.Background(), string(rune('b'+i))); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	if _, err := cached(context.Background(), c, "globex", "other", func(context.Context) int { return 0 }); err != nil || time.Since(start) > 40*time.Millisecond {
+		t.Errorf("another organization waited %s, %v", time.Since(start), err)
 	}
 	wg.Wait()
-	if n := fills.Load(); n > maxEntries+1 || len(c.entries) > maxEntries {
+	if n := fills.Load(); n != 41 || len(c.entries) != orgEntries+1 {
 		t.Errorf("filled %d times, %d entries", n, len(c.entries))
 	}
 }

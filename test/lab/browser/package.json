@@ -1,0 +1,8 @@
+{
+  "name": "wireping-browser-lab",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.64.0"
+  }
+}

@@ -274,3 +274,128 @@ func TestAccountsAreDeterministic(t *testing.T) {
 		t.Errorf("different results:\n%s", strings.Join(all, "\n"))
 	}
 }
+
+// Somebody with an account gets into another organization, and out again.
+func TestAccessToSeveralOrganizations(t *testing.T) {
+	m := people(t)
+	root, ana, vic := m.actor("root"), m.actor("ana"), m.actor("vic")
+	grant := func(by *Actor, user, org string, role Role, err string) {
+		t.Helper()
+		m.do(Command{Op: OpAccess, At: t0, Actor: by, Access: &Access{User: user, Org: org, Role: role, Grant: true}}, err)
+	}
+	// Whether there is such a user must not be visible to admins of an organization.
+	grant(ana, vic.User, "acme", Admin, "no such organization")
+	grant(ana, "u99", "acme", Admin, "no such organization")
+	grant(vic, ana.User, "globex", Viewer, "no such organization")
+	grant(root, "u99", "globex", Viewer, "no such user")
+
+	grant(root, ana.User, "globex", Viewer, "")
+	if err := m.May(ana, "globex", Viewer); err != nil {
+		t.Errorf("without signing in again: %v", err)
+	}
+	if err := m.May(ana, "globex", Admin); err != ErrRole {
+		t.Errorf("more than was given: %v", err)
+	}
+	grant(root, ana.User, "globex", Viewer, "") // again
+	if err := m.May(ana, "globex", Viewer); err != nil {
+		t.Errorf("a repeated change ends the session: %v", err)
+	}
+	m.do(Command{Op: OpAccess, At: t0, Actor: vic, Access: &Access{User: ana.User, Org: "globex", Remove: true}}, "")
+	if a, b := m.May(ana, "acme", Admin), m.May(ana, "globex", Viewer); a != nil || b != ErrNoOrg {
+		t.Errorf("after losing one of two: %v, %v", a, b)
+	}
+	grant(nil, ana.User, "globex", Admin, "") // from the command line
+	grant(nil, ana.User, "globex", Viewer, "")
+	if err := m.May(ana, "globex", Viewer); err != ErrSignIn {
+		t.Errorf("another role must end the session: %v", err)
+	}
+
+	// An admin of an organization cannot sign a platform admin out.
+	m.do(Command{Op: OpAccess, At: t0, Access: &Access{User: root.User, Org: "acme", Role: Viewer, Grant: true}}, "")
+	m.do(Command{Op: OpAccess, At: t0, Actor: m.actor("ana"), Access: &Access{User: root.User, Org: "acme", Role: Admin}}, "")
+	if err := m.May(root, "acme", Admin); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestInvitationsEndWithTheRightsOfTheirSender(t *testing.T) {
+	for what, x := range map[string]Access{
+		"removed":              {Org: "acme", Remove: true},
+		"disabled":             {Org: "acme", Disabled: true},
+		"viewer":               {Org: "acme", Role: Viewer},
+		"account disabled":     {Org: config.PlatformOrg, Disabled: true},
+		"account removed":      {Org: config.PlatformOrg, Remove: true},
+		"changed, but may yet": {Org: "globex", Role: Viewer, Grant: true},
+	} {
+		m := people(t)
+		ana := m.actor("ana")
+		m.do(Command{Op: OpInvite, At: t0, Actor: ana, Invite: &Invite{ID: "kept", Hash: "kept", Org: "acme", Role: Admin, From: ana.User, Until: t0.Add(time.Hour)}}, "")
+		x.User = ana.User
+		m.do(Command{Op: OpAccess, At: t0, Access: &x}, "")
+		want := "not valid"
+		if x.Grant {
+			want = ""
+		}
+		m.do(Command{Op: OpAccept, At: t0, Token: "kept", User: &User{Name: "back", Password: "hash"}}, want)
+		if t.Failed() {
+			t.Fatal(what)
+		}
+	}
+	m := people(t)
+	m.invite(nil, "other", "acme", Admin, "")
+	m.do(Command{Op: OpAccess, At: t0, Access: &Access{User: m.actor("vic").User, Org: "acme", Disabled: true}}, "")
+	m.do(Command{Op: OpAccept, At: t0, Token: "other", Actor: m.actor("vic")}, "is disabled")
+}
+
+func TestOneOrganizationCannotUseUpEverything(t *testing.T) {
+	m := people(t)
+	m.Audit = nil
+	log := func(org string, n int) {
+		for range n {
+			m.do(Command{Op: OpEdit, At: t0, Base: m.ConfigIndex, Orgs: []string{"acme", "globex"}, Audit: []Entry{{Who: "x", Org: org, What: "y"}}}, "")
+		}
+	}
+	log("globex", 50)
+	log("acme", maxAudit+100)
+	count := map[string]int{}
+	for _, e := range m.Audit {
+		count[e.Org]++
+	}
+	if count["globex"] != 50 || count["acme"] != maxAudit-50 {
+		t.Errorf("audit log: %v", count)
+	}
+	for i := range maxMembers - 2 { // there are two
+		m.do(Command{Op: OpUser, At: t0, User: &User{Name: fmt.Sprint("m", i), Orgs: map[string]Member{"acme": {Role: Viewer}}}}, "")
+	}
+	m.invite(nil, "full", "acme", Viewer, "")
+	m.do(Command{Op: OpAccept, At: t0, Token: "full", User: &User{Name: "last"}}, "500 members")
+	m.do(Command{Op: OpUser, At: t0, User: &User{Name: "elsewhere", Orgs: map[string]Member{"globex": {Role: Viewer}}}}, "")
+}
+
+func TestOldIncidentsAreDroppedFairly(t *testing.T) {
+	for _, format := range []int{0, 2} {
+		m := start(t)
+		m.Format = format
+		for i := range maxIncidents + 10 {
+			id := fmt.Sprintf("a%05d", i)
+			m.Incidents[id] = Incident{ID: id, Org: "acme", Check: "x", Opened: t0, Resolved: t0.Add(time.Duration(i) * time.Second)}
+		}
+		for i := range 20 {
+			id := fmt.Sprintf("g%05d", i)
+			m.Incidents[id] = Incident{ID: id, Org: "globex", Check: "x", Opened: t0, Resolved: t0.Add(-time.Minute)} // older than all others
+		}
+		m.do(Command{Op: OpPrune, At: t0.Add(24 * time.Hour)}, "")
+		left := map[string]int{}
+		for _, i := range m.Incidents {
+			left[i.Org]++
+		}
+		want := map[string]int{"acme": maxIncidents - 20, "globex": 20}
+		if format < 2 { // the same as older members
+			want = map[string]int{"acme": maxIncidents}
+		}
+		_, newest := m.Incidents[fmt.Sprintf("a%05d", maxIncidents+9)]
+		if fmt.Sprint(left) != fmt.Sprint(want) || !newest {
+			t.Errorf("format %d: %v, want %v, newest kept: %v", format, left, want, newest)
+		}
+	}
+}

@@ -33,3 +33,59 @@ func TestHider(t *testing.T) {
 		t.Errorf("target %s", s)
 	}
 }
+
+// Targets repeat what they were sent in other forms, too.
+func TestHiderKnowsOtherForms(t *testing.T) {
+	o := &Org{Checks: []*Check{{Request: Request{
+		Headers:   map[string]string{"X-Key": `p&ss<w>"rd"`, "X-Short": "abc123", "Accept": "application/json", "Content-Type": "text/plain; x=1"},
+		BasicAuth: &BasicAuth{Username: "me", Password: "hidden-password"},
+	}, URL: "https://example.com/?format=plain"}}}
+	h := o.Hides()
+	for in, want := range map[string]string{
+		`"p\u0026ss\u003cw\u003e\"rd\""`:            `"[hidden]"`,
+		`p&ss<w>\"rd\"`:                             `[hidden]`,
+		"Basic bWU6aGlkZGVuLXBhc3N3b3Jk":            "Basic [hidden]",
+		`is "text/html", expected application/json`: `is "text/html", expected application/json`,
+		"key abc123 is wrong":                       "key [hidden] is wrong", // short, but it can still be one
+	} {
+		if got := h.Clean(in); got != want {
+			t.Errorf("%s became %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestExportHidesWhatChecksSend(t *testing.T) {
+	whole := `
+organizations:
+  - id: acme
+    secrets: {token: hidden-token}
+    checks:
+      - name: Public API
+        url: https://api.example.com/
+        request:
+          method: POST
+          headers: {Authorization: "Bearer ${secret:token}", X-Key: hidden-header, Accept: text/plain}
+          body: hidden-body
+          basic_auth: {username: hidden-user, password: hidden-password}
+      - {name: Cache, id: other, type: tcp, address: "cache.example.com:6379", send_hex: "ff 00", expect: {reply_contains: x}}
+`
+	file, err := Export([]byte(whole), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(file); strings.Contains(s, "hidden-") || strings.Contains(s, "ff 00") || !strings.Contains(s, "Bearer ${secret:token}") || !strings.Contains(s, "Accept: text/plain") {
+		t.Errorf("exported\n%s", s)
+	}
+	if check, _, err := Fill(file, nil); err != nil {
+		t.Error(err)
+	} else if _, err := Parse(check); err != nil {
+		t.Errorf("does not pass wireping validate: %v", err)
+	}
+	back, _, err := Fill(file, []byte(whole))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch := Changes([]byte(whole), back); len(ch) != 0 {
+		t.Errorf("changed on the way: %v", ch)
+	}
+}

@@ -56,11 +56,12 @@ type Scheduler struct {
 	alone   bool // no other node can confirm a failure
 	runners map[checkID]*runner
 	orgs    map[string]chan struct{}
+	hiders  map[string]config.Hider // by organization
 }
 
 func NewScheduler(node string, st *store.Store) *Scheduler {
 	return &Scheduler{node: node, store: st, slots: make(chan struct{}, parallel), changed: make(chan struct{}, 1),
-		runners: map[checkID]*runner{}, orgs: map[string]chan struct{}{}}
+		runners: map[checkID]*runner{}, orgs: map[string]chan struct{}{}, hiders: map[string]config.Hider{}}
 }
 
 // Apply starts, stops and restarts checks to match cfg. Unchanged ones go on.
@@ -77,6 +78,7 @@ func (s *Scheduler) Apply(cfg *config.Config, nodes int) {
 	}
 	wanted := map[checkID]bool{}
 	for _, o := range cfg.Organizations {
+		s.hiders[o.ID] = o.Hides()
 		if cap(s.orgs[o.ID]) != perOrg {
 			s.orgs[o.ID] = make(chan struct{}, perOrg)
 		}
@@ -163,7 +165,13 @@ type runner struct {
 }
 
 func newRunner(s *Scheduler, o *config.Org, c *config.Check) *runner {
-	return &runner{Scheduler: s, org: o, check: c, prober: probe.New(c, o.AllowPrivate),
+	hide := func(text string) string { // also what became a secret after this check was started
+		s.mu.Lock()
+		h := s.hiders[o.ID]
+		s.mu.Unlock()
+		return h.Clean(text)
+	}
+	return &runner{Scheduler: s, org: o, check: c, prober: probe.New(c, o.AllowPrivate, hide),
 		votes: map[string]Vote{}, bad: map[string]int{}, good: map[string]int{}, since: map[string]time.Time{}}
 }
 

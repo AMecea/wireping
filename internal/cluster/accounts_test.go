@@ -189,6 +189,84 @@ func TestAccountsInTheCluster(t *testing.T) {
 	}
 }
 
+// Access that changes on one node counts on the others, and after a restart.
+func TestAccessToSeveralOrganizations(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "master", "two", "three")
+	site := newSite(t)
+	yaml := strings.Replace(string(l.configYAML(site.URL)), "interval: 200ms", "interval: 2s", 1) + "  - id: globex\n    name: Globex\n    checks: []\n"
+	if err := l.any().Apply(l.soon(), []byte(yaml)); err != nil {
+		t.Fatal(err)
+	}
+	here := l.leader()
+	there := l.follower()
+	for _, r := range []UserRequest{{"root", secretWord, config.PlatformOrg, ""}, {"vic", secretWord, "acme", state.Viewer}} {
+		if err := here.node.userAdd(l.soon(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.eventually("the account is there", func() bool { _, err := there.node.userNamed("vic"); return err == nil })
+	vic := l.signIn(there.node, "vic", secretWord)
+	can := func(acme, globex error) {
+		t.Helper()
+		l.eventually("access is right on the other node", func() bool {
+			return there.node.May(vic, "acme", state.Admin) == acme && there.node.May(vic, "globex", state.Admin) == globex
+		})
+	}
+	can(state.ErrRole, state.ErrNoOrg)
+	for r, want := range map[UserRequest]string{
+		{Name: "nobody", Org: "globex", Role: state.Viewer}:       "no user named",
+		{Name: "vic", Org: "nowhere", Role: state.Viewer}:         "no such organization",
+		{Name: "vic", Org: "globex"}:                              "must be viewer or admin",
+		{Name: "vic", Org: config.PlatformOrg, Role: state.Admin}: "invalid request",
+	} {
+		if err := here.node.userGrant(l.soon(), r); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: %v", r, err)
+		}
+	}
+	if err := here.node.userRevoke(l.soon(), UserRequest{Name: "vic", Org: "globex"}); err == nil || !strings.Contains(err.Error(), "not a member") {
+		t.Errorf("not a member yet: %v", err)
+	}
+	if err := here.node.userGrant(l.soon(), UserRequest{Name: "vic", Org: "globex", Role: state.Admin}); err != nil {
+		t.Fatal(err)
+	}
+	can(state.ErrRole, nil)
+	// The leader decides, whatever the node of a person sends.
+	if err := there.node.as(l.soon(), vic, &state.Command{Op: state.OpAccess, Access: &state.Access{User: vic.User, Org: "acme", Role: state.Admin, Grant: true}}); err != state.ErrRole && err != state.ErrNoOrg {
+		t.Errorf("gave themselves access: %v", err)
+	}
+
+	there.stop()
+	l.run(there)
+	l.eventually("the restarted node knows vic again", func() bool {
+		a, err := there.node.SignIn(l.soon(), "vic", secretWord)
+		if err != nil && err != ErrStarting {
+			t.Errorf("just after the start: %v", err)
+		}
+		vic = a
+		return err == nil
+	})
+	can(state.ErrRole, nil)
+	if err := there.node.Edit(l.soon(), vic, &config.Edit{Org: "globex", Name: text("Globex Two")}); err != nil {
+		t.Error(err)
+	}
+	if err := here.node.userRevoke(l.soon(), UserRequest{Name: "vic", Org: "globex"}); err != nil {
+		t.Fatal(err)
+	}
+	can(state.ErrRole, state.ErrNoOrg) // still signed in
+
+	// Without the others, a restarted node only has old accounts.
+	for _, m := range l.nodes {
+		m.stop()
+	}
+	l.run(there)
+	defer there.stop()
+	time.Sleep(3 * fast.Election)
+	if _, err := there.node.SignIn(l.soon(), "vic", secretWord); err != ErrStarting {
+		t.Errorf("signed in with old accounts: %v", err)
+	}
+}
+
 // A file must not undo what people did in the dashboard, unless its author saw
 // that or says so.
 func TestFilesAndTheDashboard(t *testing.T) {
@@ -225,8 +303,12 @@ func TestFilesAndTheDashboard(t *testing.T) {
 	if o := n.config().Org("acme"); o.Name != "From the dashboard" || *o.Checks[0].Retries != 2 || o.Destination("ops").URL != "https://hooks.slack.com/ops" {
 		t.Errorf("after applying an exported file: %+v", o)
 	}
-	if err := n.Apply(l.soon(), file); err != nil { // whoever applied the last file saw the changes, and files rule again
-		t.Errorf("files are blocked for good: %v", err)
+	if err := n.Apply(l.soon(), file); err != ErrEdited { // such as run -config after a restart
+		t.Errorf("the first file still does not have the change: %v", err)
+	}
+	mine = []byte(strings.Replace(string(mine), "retries: 2", "retries: 3", 1))
+	if err := n.Apply(l.soon(), mine); err != nil {
+		t.Errorf("an exported file can be used until the next change in the dashboard: %v", err)
 	}
 	n.Edit(l.soon(), root, &config.Edit{Org: "acme", Name: text("Again")})
 	if err := n.Apply(l.soon(), mine); err != ErrEdited {
@@ -234,6 +316,9 @@ func TestFilesAndTheDashboard(t *testing.T) {
 	}
 	if err := n.apply(l.soon(), file, true); err != nil {
 		t.Errorf("with -force: %v", err)
+	}
+	if err := n.Apply(l.soon(), changed); err != nil {
+		t.Errorf("after -force, files rule again: %v", err)
 	}
 	if !n.HasUsers() || n.config().Org("acme").Name == "Again" {
 		t.Error("applying a file must replace the configuration and keep the users")

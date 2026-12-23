@@ -6,7 +6,7 @@ import { Confirm, Page, Problem, Select, Show, Text, useAction } from './ui.tsx'
 
 const roleNames: [Role, string][] = [['viewer', 'viewer: sees everything here'], ['admin', 'admin: also changes it']]
 
-export function Members({ org, platform }: { org: Org; platform: boolean }) {
+export function Members({ org, platform, orgs }: { org: Org; platform: boolean; orgs: Org[] }) {
   const found = useData<Data>(inOrg(org.id, 'members'))
   const change = async (method: string, path: string, body?: unknown) => {
     await call(method, inOrg(org.id, path), body)
@@ -19,7 +19,7 @@ export function Members({ org, platform }: { org: Org; platform: boolean }) {
         {(d) => (
           <>
             <ul className="list">
-              {d.members.map((m) => <Person key={m.id} m={m} platform={platform} change={change} />)}
+              {d.members.map((m) => <Person key={m.id} m={m} platform={platform} orgs={orgs} change={change} reload={found.reload} />)}
               {d.members.length === 0 && <li className="grey">Nobody yet. Platform admins are not in this list.</li>}
             </ul>
             <Invite org={org} platform={platform} done={found.reload} />
@@ -43,7 +43,7 @@ export function Members({ org, platform }: { org: Org; platform: boolean }) {
   )
 }
 
-function Person({ m, platform, change }: { m: Member; platform: boolean; change: (method: string, path: string, body?: unknown) => Promise<void> }) {
+function Person({ m, platform, orgs, change, reload }: { m: Member; platform: boolean; orgs: Org[]; change: (method: string, path: string, body?: unknown) => Promise<void>; reload: () => void }) {
   const act = useAction()
   const set = (role: string, disabled: boolean) => act.run(() => change('PUT', `members/${m.id}`, { role, disabled }))
   const where = platform ? (m.organizations ?? []).map((o) => `${o.name} (${o.role})`).join(', ') : ''
@@ -61,6 +61,7 @@ function Person({ m, platform, change }: { m: Member; platform: boolean; change:
               {roleNames.map(([r]) => <option key={r} value={r}>{r}</option>)}
             </select>
           )}
+          {platform && m.role !== 'admin' && <Grant m={m} orgs={orgs.filter((o) => !m.organizations?.some((x) => x.id === o.id))} done={reload} />}
           {platform && (
             <Confirm danger={false} button={m.role === 'admin' ? 'Not a platform admin' : 'Make platform admin'} title={m.role === 'admin' ? `Take the rights on the platform from ${m.name}?` : `Make ${m.name} a platform admin?`} action={() => change('PUT', `members/${m.id}`, { role: m.role === 'admin' ? '' : 'admin', disabled: m.disabled })}>
               <p>{m.role === 'admin' ? 'Memberships in organizations stay.' : 'They can then see and change every organization, and which internal addresses the nodes may reach.'}</p>
@@ -68,11 +69,29 @@ function Person({ m, platform, change }: { m: Member; platform: boolean; change:
           )}
           <button type="button" disabled={act.busy} onClick={() => set(m.role, !m.disabled)}>{m.disabled ? 'Enable' : 'Disable'}</button>
           <Confirm button="Remove" title={`Remove ${m.name}?`} action={() => change('DELETE', `members/${m.id}`)}>
-            <p>{platform ? 'The account is deleted and signed out everywhere.' : 'They no longer see this organization. An account without any organization is deleted.'}</p>
+            <p>{platform ? 'The account is deleted and signed out everywhere, and invitations that they sent stop working.' : 'They no longer see this organization, and invitations that they sent stop working. An account without any organization is deleted.'}</p>
           </Confirm>
         </div>
       )}
     </li>
+  )
+}
+
+/** Grant gives somebody who has an account access to one more organization. */
+function Grant({ m, orgs, done }: { m: Member; orgs: Org[]; done: () => void }) {
+  const [picked, setPicked] = useState('')
+  const [role, setRole] = useState<string>('viewer')
+  const org = orgs.some((o) => o.id === picked) ? picked : orgs[0]?.id
+  if (!org) return null
+  return (
+    <Confirm danger={false} button="Give access" title={`Give ${m.name} access to another organization`} action={async () => {
+      await call('PUT', inOrg(org, `members/${m.id}`), { role, grant: true })
+      done()
+    }}>
+      <Select label="Organization" value={org} onChange={setPicked} options={orgs.map((o) => [o.id, o.name])} />
+      <Select label="Role" value={role} onChange={setRole} options={roleNames} />
+      <p className="grey">It works at once, without a link. To take it back, remove {m.name} on the Members page of that organization.</p>
+    </Confirm>
   )
 }
 

@@ -25,7 +25,8 @@ func (o Op) Needs() int {
 
 const (
 	maxAudit   = 2000
-	maxUsers   = 2000
+	maxUsers   = 5000
+	maxMembers = 500 // of each organization
 	maxInvites = 200 // for each organization
 )
 
@@ -62,6 +63,7 @@ type Invite struct {
 	Role  Role
 	Note  string // who it is for
 	By    string
+	From  string // ID of the same person: without their rights, the link stops working
 	Until time.Time
 }
 
@@ -88,6 +90,7 @@ type Access struct {
 	Role     Role // empty keeps it, or ends the rights on the platform
 	Disabled bool
 	Remove   bool
+	Grant    bool // for somebody who is not a member yet, only by platform admins
 }
 
 // ErrSignIn means that a person has to sign in again.
@@ -187,13 +190,24 @@ func (s *State) accounts(index uint64, c *Command) error {
 		u.Epoch++
 		s.Users[u.ID] = u
 	case OpAccess:
-		if err := needs(c.Access.Org); err != nil {
+		org := c.Access.Org
+		if c.Access.Grant { // other admins would find out who exists elsewhere, so they send a link
+			org = config.PlatformOrg
+		}
+		if err := needs(org); err != nil {
 			return err
 		}
 		if c.Actor != nil && c.Actor.User == c.Access.User {
 			return errors.New("you cannot change your own access")
 		}
-		return s.access(*c.Access)
+		if err := s.access(*c.Access); err != nil {
+			return err
+		}
+		// Nobody comes back with a link that they kept.
+		maps.DeleteFunc(s.Invites, func(_ string, i Invite) bool {
+			u, ok := s.Users[i.From]
+			return i.From != "" && (!ok || u.Disabled || u.Role(i.Org) != Admin)
+		})
 	case OpInvite:
 		if err := needs(c.Invite.Org); err != nil {
 			return err
@@ -246,7 +260,9 @@ func (s *State) accept(c *Command) error {
 		if u, err = s.Who(c.Actor); err != nil {
 			return err
 		}
-		if u.Role(i.Org) != "" {
+		if u.Orgs[i.Org].Disabled {
+			return errors.New("your access to this organization is disabled, and only its admins can change that")
+		} else if u.Role(i.Org) != "" {
 			return errors.New("you are already a member")
 		}
 	} else {
@@ -258,6 +274,8 @@ func (s *State) accept(c *Command) error {
 	}
 	if i.Org == config.PlatformOrg {
 		u.Platform = true
+	} else if err := s.room(i.Org); err != nil {
+		return err
 	} else {
 		u.Orgs[i.Org] = Member{Role: i.Role}
 	}
@@ -270,9 +288,26 @@ func (s *State) accept(c *Command) error {
 	return nil
 }
 
+// room says if an organization has too many members for another one.
+func (s *State) room(org string) error {
+	count := 0
+	for _, u := range s.Users {
+		if _, member := u.Orgs[org]; member {
+			count++
+		}
+	}
+	if count >= maxMembers {
+		return fmt.Errorf("an organization can have %d members", maxMembers)
+	}
+	return nil
+}
+
+// Taken is the error for a name that somebody else has.
+func Taken(name string) error { return fmt.Errorf("the name %s is already taken", name) }
+
 func (s *State) addUser(u User, at time.Time) (User, error) {
 	if _, taken := s.UserNamed(u.Name); taken {
-		return u, fmt.Errorf("the name %s is already taken", u.Name)
+		return u, Taken(u.Name)
 	}
 	if len(s.Users) >= maxUsers {
 		return u, errors.New("there are too many users")
@@ -291,9 +326,9 @@ func (s *State) access(a Access) error {
 	if !ok {
 		return errNoUser
 	}
-	u.Epoch++
 	u.Orgs = maps.Clone(u.Orgs)
 	if a.Org == config.PlatformOrg {
+		u.Epoch++
 		if u.Platform && !u.Disabled && (a.Role != Admin || a.Disabled || a.Remove) && !s.otherPlatformAdmin(u.ID) {
 			return errors.New("this is the last platform admin")
 		}
@@ -306,7 +341,15 @@ func (s *State) access(a Access) error {
 		return nil
 	}
 	m, ok := u.Orgs[a.Org]
+	was := m
 	switch {
+	case a.Grant:
+		if !ok {
+			if err := s.room(a.Org); err != nil {
+				return err
+			}
+		}
+		u.Orgs[a.Org] = Member{Role: a.Role}
 	case !ok:
 		return errNoUser
 	case a.Remove:
@@ -321,6 +364,12 @@ func (s *State) access(a Access) error {
 		}
 		m.Disabled = a.Disabled
 		u.Orgs[a.Org] = m
+	}
+	// Each request looks at the rights of that moment, so whoever loses one
+	// organization stays signed in for the others. Repeating a change must not sign
+	// anybody out, nor may an organization do that to a platform admin.
+	if now := u.Orgs[a.Org]; ok && !a.Remove && now != was && !u.Platform {
+		u.Epoch++
 	}
 	s.Users[u.ID] = u
 	return nil
@@ -359,7 +408,24 @@ func (s *State) record(at time.Time, entries []Entry) {
 		e.At = at
 		s.Audit = append(s.Audit, e)
 	}
-	if n := len(s.Audit) - maxAudit; n > 0 {
-		s.Audit = slices.Clone(s.Audit[n:])
+	for len(s.Audit) > maxAudit {
+		count := map[string]int{}
+		for _, e := range s.Audit {
+			count[e.Org]++
+		}
+		org := fullest(count)
+		i := slices.IndexFunc(s.Audit, func(e Entry) bool { return e.Org == org })
+		s.Audit = slices.Delete(slices.Clone(s.Audit), i, i+1)
 	}
+}
+
+// fullest returns the organization that has the most of something, and has to
+// lose some when there is too much. So none can push out what others have.
+func fullest(count map[string]int) (org string) {
+	for o, n := range count {
+		if n > count[org] || n == count[org] && o < org {
+			org = o
+		}
+	}
+	return org
 }

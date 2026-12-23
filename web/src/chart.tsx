@@ -2,6 +2,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } fr
 import type { Check, Point } from './api.ts'
 import { day, hour, ms, percent, plural, slot } from './format.ts'
 import { bands, line, marks, pick, spread, ticks } from './graph.ts'
+import { scrolls } from './ui.tsx'
 
 export interface Line { name: string; points: Point[]; color: string; what: 0 | 1 }
 
@@ -121,7 +122,7 @@ export function ChartTable({ lines, all, from, step }: { lines: Line[]; all: Poi
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>Show these numbers as a table</summary>
       {open && (
-        <div className="scroll">
+        <div {...scrolls('Response times')}>
           <table>
             <thead><tr><th scope="col">Time</th>{lines.map((l) => <th scope="col" key={l.name} className="num">{l.name}</th>)}<th scope="col" className="num">Successful runs</th></tr></thead>
             <tbody>

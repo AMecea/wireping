@@ -5,6 +5,7 @@ export type Role = 'viewer' | 'admin'
 export interface Org { id: string; name: string; role: Role }
 export interface Me {
   signIn?: true // nobody is signed in
+  starting?: boolean // the node does not know yet who can
   users?: boolean // somebody can sign in
   least?: number // characters in a password
   name: string

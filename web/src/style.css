@@ -76,6 +76,7 @@ footer { padding-bottom: 2rem; color: var(--grey); font-size: .82rem; }
 button, .button, select, input:not([type=checkbox]), textarea { font: inherit; color: inherit; background: var(--bg); border: 2px solid var(--ink); border-radius: 0; min-height: 44px; padding: .45rem .9rem; }
 button, .button { font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
 button:hover, .button:hover { background: var(--soft); }
+.link, .link:hover { display: inline; border: 0; background: none; padding: .3rem 0; min-height: 0; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
 button[aria-pressed=true], .main { background: var(--ink); color: var(--bg); }
 button[aria-pressed=true]:hover, .main:hover { background: color-mix(in srgb, var(--ink) 82%, var(--bg)); }
 .danger { color: var(--red); border-color: var(--red); }

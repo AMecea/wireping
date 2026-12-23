@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"wireping/internal/state"
@@ -11,6 +12,7 @@ import (
 
 const (
 	maxStreams = 40
+	ownStreams = 8 // of one person
 	lookEvery  = time.Second
 	tellEvery  = 5 * time.Second  // results come in all the time
 	tellAtMost = 15 * time.Second // other nodes have new ones that this node does not notice
@@ -23,12 +25,11 @@ var streamed = new(int)
 
 // events tells a page when to load its data again. It never sends any itself.
 func (s *server) events(c *call) (any, error) {
-	select {
-	case s.streams <- struct{}{}:
-		defer func() { <-s.streams }()
-	default:
+	done, ok := s.streams.enter(c.user.ID)
+	if !ok {
 		return nil, errFull
 	}
+	defer done()
 	h := c.w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("X-Accel-Buffering", "no") // for nginx
@@ -76,4 +77,34 @@ func (s *server) events(c *call) (any, error) {
 		}
 		shared, results, last = nowShared, nowResults, time.Now()
 	}
+}
+
+// crowd counts what is going on at the same time, over all and for each key.
+type crowd struct {
+	most, each int
+
+	mu  sync.Mutex
+	all int
+	of  map[string]int
+}
+
+func newCrowd(most, each int) *crowd { return &crowd{most: most, each: each, of: map[string]int{}} }
+
+// enter fails if there are too many already.
+func (c *crowd) enter(key string) (leave func(), ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.all >= c.most || c.of[key] >= c.each {
+		return nil, false
+	}
+	c.all++
+	c.of[key]++
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.all--
+		if c.of[key]--; c.of[key] == 0 {
+			delete(c.of, key)
+		}
+	}, true
 }

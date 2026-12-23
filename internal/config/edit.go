@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -147,7 +148,11 @@ func (e *Edit) Make(current []byte) ([]byte, error) {
 	} else if o := cfg.Org(e.Org); o == nil || e.Org == PlatformOrg {
 		err = errors.New("no such organization")
 	} else {
-		err = e.change(field(top, "organizations").Content[slices.Index(cfg.Organizations, o)], o)
+		org := field(top, "organizations").Content[slices.Index(cfg.Organizations, o)]
+		was := length(org)
+		if err = e.change(org, o); err == nil && length(org) > max(was, maxOrg) {
+			err = fmt.Errorf("the settings of an organization can have %d KB, and this would be more", maxOrg>>10)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -160,6 +165,22 @@ func (e *Edit) Make(current []byte) ([]byte, error) {
 		return nil, own(err, e.Org)
 	}
 	return out, nil
+}
+
+// maxOrg bounds what the admins of one organization can store. Every change puts
+// the whole configuration into the log of every node.
+const maxOrg = 256 << 10
+
+func length(n *yaml.Node) int {
+	b, _ := yaml.Marshal(n)
+	return len(b)
+}
+
+func short(what, s string) error {
+	if utf8.RuneCountInString(s) > 100 {
+		return fmt.Errorf("%s can have at most 100 characters", what)
+	}
+	return nil
 }
 
 // own keeps what an error says about one organization, without repeating its name.
@@ -314,6 +335,9 @@ func drop(m *yaml.Node, name string) {
 }
 
 func (e *Edit) create(top *yaml.Node) error {
+	if err := short("the name", *e.Create); err != nil {
+		return err
+	}
 	org := &yaml.Node{Kind: yaml.MappingNode}
 	set(org, "id", e.Org)
 	set(org, "name", *e.Create)
@@ -368,6 +392,9 @@ func (e *Edit) change(org *yaml.Node, o *Org) error {
 		}
 		set(org, "paused_tags", paused)
 	case e.Name != nil:
+		if err := short("the name", *e.Name); err != nil {
+			return err
+		}
 		set(org, "name", strings.TrimSpace(*e.Name))
 	case e.Limits != nil:
 		return e.Limits.make(org)
@@ -427,6 +454,9 @@ func (d *DestinationEdit) make(org *yaml.Node, o *Org) error {
 	if d.Type == DestPagerDuty {
 		key, other = other, key
 	}
+	if err := short("the name", d.Name); err != nil {
+		return err
+	}
 	if d.Value == nil && field(n, key) == nil {
 		return errors.New("the address or key is missing")
 	}
@@ -468,8 +498,8 @@ func (f *CheckForm) make(org *yaml.Node, o *Org) error {
 		duration("the maximum response time", f.MaxResponseTime, time.Millisecond)); err != nil {
 		return err
 	}
-	if _, err := regexp.Compile(f.BodyMatches); err != nil {
-		return errors.New("the pattern for the response is not a valid regular expression")
+	if err := errors.Join(short("the name", f.Name), easy(f.BodyMatches)); err != nil {
+		return err
 	}
 	status := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
 	for _, s := range strings.FieldsFunc(f.Status, func(r rune) bool { return r == ',' || r == ' ' }) {

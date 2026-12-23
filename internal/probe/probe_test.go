@@ -38,7 +38,7 @@ func check(t *testing.T, yaml string) *config.Check {
 }
 
 func run(c *config.Check, allow []netip.Prefix) Result {
-	return New(c, allow).Run(context.Background())
+	return New(c, allow, asIs).Run(context.Background())
 }
 
 func TestAllowedAddresses(t *testing.T) {
@@ -354,7 +354,7 @@ func TestServerNameAppliesOnlyToTheTarget(t *testing.T) {
 	if r := run(c, loopback); r.Failure != OK {
 		t.Error(r.Error)
 	}
-	if err := New(c, nil).tlsConfig("elsewhere.example", false, &seenCert{}); err.ServerName != "elsewhere.example" {
+	if err := New(c, nil, asIs).tlsConfig("elsewhere.example", false, &seenCert{}); err.ServerName != "elsewhere.example" {
 		t.Error("server_name leaked to a redirect target")
 	}
 }
@@ -377,3 +377,5 @@ func TestTCP(t *testing.T) {
 		t.Errorf("unknown host: %q", r.Error)
 	}
 }
+
+func asIs(s string) string { return s }

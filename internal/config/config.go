@@ -168,13 +168,6 @@ func (s StatusRange) String() string {
 	return fmt.Sprintf("%d-%d", s.Min, s.Max)
 }
 
-type Regexp struct{ *regexp.Regexp }
-
-func (r *Regexp) UnmarshalText(b []byte) (err error) {
-	r.Regexp, err = regexp.Compile(string(b))
-	return err
-}
-
 // Target is what the check connects to, for display.
 func (c *Check) Target() string {
 	if c.Type == TypeHTTP {

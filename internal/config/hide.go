@@ -1,8 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -26,7 +29,9 @@ func (o *Org) Hides(drafts ...*Check) Hider {
 			if len(v) < 4 { // it would turn harmless texts into nonsense
 				continue
 			}
-			h = append(h, v, url.QueryEscape(v), url.PathEscape(v))
+			inJSON, _ := json.Marshal(v)
+			quoted := strconv.Quote(v)
+			h = append(h, v, url.QueryEscape(v), url.PathEscape(v), string(inJSON[1:len(inJSON)-1]), quoted[1:len(quoted)-1])
 		}
 	}
 	for _, v := range o.Secrets {
@@ -39,7 +44,10 @@ func (o *Org) Hides(drafts ...*Check) Hider {
 		}
 	}
 	for _, c := range slices.Concat(o.Checks, drafts) {
-		for _, v := range c.Request.Headers {
+		for name, v := range c.Request.Headers {
+			if harmless(name) {
+				continue
+			}
 			add(v)
 			if _, token, ok := strings.Cut(v, " "); ok && len(token) >= leastCut { // Bearer ...
 				add(token)
@@ -47,7 +55,7 @@ func (o *Org) Hides(drafts ...*Check) Hider {
 		}
 		add(c.Request.BearerToken, c.Request.Body, c.Send)
 		if a := c.Request.BasicAuth; a != nil {
-			add(a.Username, a.Password)
+			add(a.Username, a.Password, base64.StdEncoding.EncodeToString([]byte(a.Username+":"+a.Password)))
 		}
 		if u, err := url.Parse(c.URL); err == nil {
 			for _, values := range u.Query() {
@@ -65,6 +73,12 @@ func (o *Org) Hides(drafts ...*Check) Hider {
 		return strings.Compare(a, b)
 	})
 	return slices.Compact(h)
+}
+
+// harmless headers say what the answer should look like, and help to understand
+// a failure.
+func harmless(header string) bool {
+	return slices.Contains([]string{"accept", "accept-encoding", "accept-language", "cache-control", "content-type", "host", "user-agent"}, strings.ToLower(header))
 }
 
 // Clean returns s without secrets, and without characters that could change how

@@ -123,6 +123,8 @@ on any node. The command asks for the password, which needs at least 12 characte
 ```sh
 wireping user add ana -platform                          # an admin of everything
 wireping user add vic -org acme -role viewer             # or somebody of one organization
+wireping user grant vic -org globex -role admin          # one person can belong to several
+wireping user revoke vic -org globex
 ```
 
 Then open a tunnel from your computer, and <http://localhost:8080>:
@@ -133,9 +135,16 @@ ssh -L 8080:127.0.0.1:8080 you@a-node
 
 **People.** Viewers see their organization. Admins also change its checks, tags, secrets, alert destinations and
 people. Platform admins do so everywhere, and only they set limits and the internal networks that checks may
-reach. New people get a link from the Members page, which works once and for 7 days. Disabling somebody, or
-changing their password or role, ends their sessions on all connected nodes within seconds. You sign in on each
-node separately, for at most 12 hours. The audit log shows who changed what, without the values.
+reach. New people get a link from the Members page, which works once and for 7 days. Somebody who has an account
+already signs in on that link and joins with it. Platform admins can also give an existing account access to
+another organization directly, on the Users page. Admins of one organization cannot, because they would find out who
+has an account elsewhere.
+
+**Taking access away** works within seconds on all connected nodes. Disabling somebody, or changing their password or
+role, ends their sessions. Whoever only loses one of several organizations stays signed in for the others.
+Invitations that a person sent stop working when they are no longer an admin there. You sign in on each node
+separately, for at most 12 hours, and again after the node was restarted. The audit log shows who changed what,
+without the values.
 
 **From the server.** `wireping user password`, `disable`, `enable`, `remove` and `list` work on every node, also when
 nobody can sign in. In scripts, they read the password from standard input. Accounts and the dashboard's changes are
@@ -143,10 +152,12 @@ in the shared state, so they work without the master, but changing them needs a 
 
 **Files and the dashboard** change the same configuration, and accounts are never in a file:
 
-- `wireping apply` refuses a file if somebody changed something in the dashboard since the last `apply`.
-- `wireping config` prints the current configuration for `apply`, with all changes. Secrets are written as
-  `${saved:...}` and stay as they are. The comments of your file are lost.
-- `wireping apply -force` uses your file as it is, and undoes the changes from the dashboard.
+- `wireping apply` refuses a file that does not have the latest change from the dashboard.
+- `wireping config` prints a file that has it. Edit and apply that one, as often as you like until the next change
+  in the dashboard. Secrets are written as `${saved:...}` and stay as they are, and so do headers, bodies and
+  passwords that are written directly into a check. The comments of your file are lost.
+- `wireping apply -force` uses your own file as it is, and undoes the changes from the dashboard. After that, it
+  works without `-force` again.
 - A single node with `run -config` keeps the changes from the dashboard after a restart, and warns that it does not
   use the file.
 
@@ -177,8 +188,17 @@ that other machines can reach are refused.
   which ones are missing.
 - Nobody can read a saved secret, webhook address, header or body again. But an admin can use a secret in a
   new check, and so send it to a server of their own. Only make people admins whom you trust with the secrets.
-- After several wrong passwords, a person has to wait a little: seconds, not hours, so that strangers cannot lock
-  others out. A browser that somebody signed in with before has a limit of its own.
+- After several wrong passwords, a person has to wait a little: at most 30 seconds for each next try. A stranger
+  with many addresses who keeps guessing one name can still hold up its owner in a new browser. A browser that
+  somebody signed in with before has a limit of its own, so it always works.
+- User names are unique over all organizations. Somebody with a valid invitation can therefore try names, and
+  learns which ones are taken. Only a few tries a minute are possible.
+- A node that was just started accepts nobody until it hears from the others, because it cannot know yet who lost
+  access in the meantime. Nodes that keep running accept people even without the others.
+- What a target repeats of a secret is hidden before a result is stored or sent. A target that encodes it in a way
+  of its own can still show it: send secrets only to servers that you trust.
+- One organization can have 500 members and 256 KB of settings. The audit log keeps 2,000 entries, and when it is
+  full, the organization with the most entries loses its oldest one.
 
 ## Run in containers
 
@@ -346,6 +366,7 @@ protection, and the tests below try to break them.
 ./test/lab/sandbox.sh                     # attacks from inside the restricted process, under systemd
 ./test/lab/install.sh dist/FILE.tar.gz    # the steps above on two machines, with a Linux archive
 ./test/lab/pages.sh up                    # three nodes with a year of history, to look at the dashboard
+./test/lab/browser.sh                     # one person in two organizations, played in a real browser (needs Node.js)
 ```
 
 The dashboard is compiled into the program, and the result is in the repository. Only changing it needs Node.js:

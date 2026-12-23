@@ -72,10 +72,13 @@ type Prober struct {
 	dialer *net.Dialer
 	roots  *x509.CertPool // nil means the system's
 	client []tls.Certificate
+	hide   func(string) string
 }
 
-func New(c *config.Check, allowPrivate []netip.Prefix) *Prober {
-	p := &Prober{check: c, allow: allowPrivate, dialer: newDialer(allowPrivate)}
+// New prepares a check. Targets can repeat what they were sent, so hide has to
+// take the secrets out of a text. Nothing that Run returns has them.
+func New(c *config.Check, allowPrivate []netip.Prefix, hide func(string) string) *Prober {
+	p := &Prober{check: c, allow: allowPrivate, dialer: newDialer(allowPrivate), hide: hide}
 	if ca := c.Certificate.CA; ca != "" {
 		p.roots = x509.NewCertPool()
 		p.roots.AppendCertsFromPEM([]byte(ca))
@@ -105,7 +108,11 @@ func (p *Prober) Run(ctx context.Context) Result {
 		err = p.connect(ctx, &r, &seen)
 	}
 	r.Timing.Total = time.Since(r.At)
-	r.Cert = seen.get()
+	if cert := seen.get(); cert != nil {
+		shown := *cert
+		shown.Issuer = p.hide(shown.Issuer)
+		r.Cert = &shown
+	}
 	if err != nil {
 		r.Failure = Down
 		var ce *CertError
@@ -199,7 +206,7 @@ func (p *Prober) explain(err error) string {
 	case errors.Is(err, syscall.ECONNRESET):
 		s = "connection reset"
 	}
-	return clean(s, maxError)
+	return clean(p.hide(s), maxError)
 }
 
 // clean makes text from a remote server safe to log and send.

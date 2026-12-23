@@ -4,7 +4,7 @@ import { left, time } from './format.ts'
 import { useData } from './live.ts'
 import { certificateSoon, Missing } from './overview.tsx'
 import { href } from './route.ts'
-import { Empty, Page, Show } from './ui.tsx'
+import { Empty, Page, Show, scrolls } from './ui.tsx'
 
 export function Certificates({ org }: { org: Org }) {
   const all = useData<Overview>(inOrg(org.id, 'overview'), 'results')
@@ -17,7 +17,7 @@ export function Certificates({ org }: { org: Org }) {
             <>
               <Missing nodes={d.nodes} />
               {list.length === 0 ? <Empty>No check has seen a certificate yet.</Empty> : (
-                <div className="scroll">
+                <div {...scrolls('Certificates')}>
                   <table>
                     <thead><tr><th scope="col">Check</th><th scope="col">Time left</th><th scope="col">Expires</th><th scope="col">Warns before the end</th></tr></thead>
                     <tbody>

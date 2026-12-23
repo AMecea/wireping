@@ -45,57 +45,96 @@ type cache struct {
 }
 
 type entry struct {
+	org   string
 	done  chan struct{}
-	at    time.Time
+	at    time.Time // when it was done
 	value any
 }
 
 const (
 	fresh      = 2 * time.Second
 	maxEntries = 16
+	orgEntries = 6 // so that one organization's pages do not push out those of others
+	orgFills   = 2 // at once
 )
 
 func newCache() *cache {
-	return &cache{entries: map[string]*entry{}, slots: make(chan struct{}, 3)}
+	return &cache{entries: map[string]*entry{}, slots: make(chan struct{}, 2*orgFills)}
+}
+
+// open returns the entry for key, and whether the caller has to fill it. If there
+// is no room, it returns another entry to wait for instead.
+func (c *cache) open(org, key string) (e *entry, fill bool, wait chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entries[key]; e != nil && (e.at.IsZero() || time.Since(e.at) <= fresh) {
+		return e, false, nil
+	}
+	delete(c.entries, key)
+	mine, filling := 0, 0
+	var busy, own, oldest string // keys
+	older := func(k, than string) bool { return than == "" || c.entries[k].at.Before(c.entries[than].at) }
+	for k, e := range c.entries {
+		if e.org == org {
+			mine++
+		}
+		switch {
+		case e.at.IsZero():
+			if e.org == org {
+				filling++
+				busy = k
+			} else if busy == "" {
+				busy = k
+			}
+			continue
+		case e.org == org && older(k, own):
+			own = k
+		}
+		if older(k, oldest) {
+			oldest = k
+		}
+	}
+	if mine >= orgEntries {
+		oldest = own
+	}
+	if full := mine >= orgEntries || len(c.entries) >= maxEntries; filling >= orgFills || full && oldest == "" {
+		return nil, false, c.entries[busy].done
+	} else if full {
+		delete(c.entries, oldest)
+	}
+	e = &entry{org: org, done: make(chan struct{})}
+	c.entries[key] = e
+	return e, true, nil
 }
 
 // cached returns the value for key, and calls fill if there is none that is fresh.
-func cached[T any](ctx context.Context, c *cache, key string, fill func(context.Context) T) (value T, err error) {
-	c.mu.Lock()
-	e := c.entries[key]
-	if e != nil && !e.at.IsZero() && time.Since(e.at) > fresh {
-		e = nil
-	}
-	if e == nil {
-		for k, old := range c.entries {
-			if !old.at.IsZero() && time.Since(old.at) > fresh {
-				delete(c.entries, k)
+func cached[T any](ctx context.Context, c *cache, org, key string, fill func(context.Context) T) (value T, err error) {
+	for {
+		e, empty, wait := c.open(org, key)
+		if empty {
+			go func() { // not for one person only: they may leave while others wait
+				c.slots <- struct{}{}
+				defer func() { <-c.slots }()
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				v := fill(ctx)
+				c.mu.Lock()
+				e.value, e.at = v, time.Now()
+				c.mu.Unlock()
+				close(e.done)
+			}()
+		}
+		if e != nil {
+			wait = e.done
+		}
+		select {
+		case <-wait:
+			if e != nil {
+				return e.value.(T), nil
 			}
+		case <-ctx.Done():
+			return value, ctx.Err()
 		}
-		if len(c.entries) >= maxEntries {
-			c.mu.Unlock()
-			return value, errFull
-		}
-		e = &entry{done: make(chan struct{})}
-		c.entries[key] = e
-		go func() { // not for one person only: they may leave while others wait
-			c.slots <- struct{}{}
-			defer func() { <-c.slots }()
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			v := fill(ctx)
-			c.mu.Lock()
-			e.value, e.at = v, time.Now()
-			c.mu.Unlock()
-			close(e.done)
-		}()
-	}
-	c.mu.Unlock()
-	select {
-	case <-e.done:
-		return e.value.(T), nil
-	case <-ctx.Done():
-		return value, ctx.Err()
 	}
 }
 
@@ -346,7 +385,7 @@ func (s *server) overview(c *call) (any, error) {
 	const slots = 24
 	now := time.Now()
 	p := lastHours(now, time.Hour, slots)
-	answers, err := cached(c.r.Context(), s.cache, "overview "+c.org, func(ctx context.Context) []cluster.Answer[map[string]*store.Recent] {
+	answers, err := cached(c.r.Context(), s.cache, c.org, "overview "+c.org, func(ctx context.Context) []cluster.Answer[map[string]*store.Recent] {
 		return s.node.Recent(ctx, c.org, p)
 	})
 	if err != nil {
@@ -427,7 +466,7 @@ func (s *server) check(c *call) (any, error) {
 	// The merged result is much smaller than the answers, which are gone after this.
 	open, hide := s.openIncidents(c.org)[k.ID], c.cfg.Hides()
 	shared, _ := s.node.Changes() // so that a new incident shows at once
-	d, err := cached(c.r.Context(), s.cache, fmt.Sprint("check ", c.org, " ", k.ID, " ", span, " ", shared), func(ctx context.Context) *detail {
+	d, err := cached(c.r.Context(), s.cache, c.org, fmt.Sprint("check ", c.org, " ", k.ID, " ", span, " ", shared), func(ctx context.Context) *detail {
 		answers := s.node.History(ctx, c.org, k.ID, p)
 		day := s.node.Recent(ctx, c.org, lastHours(now, time.Hour, 24))
 		return detailOf(c.cfg, k, open, answers, day, p, now, hide)
@@ -538,7 +577,7 @@ type nodeView struct {
 
 // nodes shows what everybody may know about the cluster: no keys and no addresses.
 func (s *server) nodes(c *call) (any, error) {
-	st, err := cached(c.r.Context(), s.cache, "nodes", func(ctx context.Context) *cluster.Status { return s.node.Nodes(ctx) })
+	st, err := cached(c.r.Context(), s.cache, "", "nodes", func(ctx context.Context) *cluster.Status { return s.node.Nodes(ctx) })
 	if err != nil {
 		return nil, err
 	}

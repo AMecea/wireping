@@ -24,6 +24,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"wireping/internal/cluster"
+	"wireping/internal/limit"
 )
 
 const (
@@ -89,7 +90,8 @@ type server struct {
 	external string // origin, or empty
 	sessions *sessions
 	cache    *cache
-	streams  chan struct{}
+	streams  *crowd
+	changes  *limit.Limiter // by user: each one is written on every node
 	stop     <-chan struct{}
 	files    map[string]*file
 	routes   *http.ServeMux
@@ -97,7 +99,7 @@ type server struct {
 
 func newServer(n *cluster.Node, opt Options, stop <-chan struct{}) *server {
 	external, _ := origin(opt.External)
-	s := &server{node: n, opt: opt, external: external, sessions: newSessions(n), cache: newCache(), streams: make(chan struct{}, maxStreams), stop: stop, files: load(dist)}
+	s := &server{node: n, opt: opt, external: external, sessions: newSessions(n), cache: newCache(), streams: newCrowd(maxStreams, ownStreams), changes: limit.New(60, 2*time.Second), stop: stop, files: load(dist)}
 	s.routes = s.api()
 	return s
 }
@@ -212,8 +214,8 @@ func (s *server) client(r *http.Request) string {
 	if err != nil {
 		return "unknown"
 	}
-	if ip = ip.Unmap(); ip.Is6() { // people get a whole network of these
-		p, _ := ip.Prefix(64)
+	if ip = ip.Unmap(); ip.Is6() { // some people get a network of this size
+		p, _ := ip.Prefix(48)
 		return p.String()
 	}
 	return ip.String()

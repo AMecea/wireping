@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	"wireping/internal/cluster"
 	"wireping/internal/config"
 	"wireping/internal/password"
 	"wireping/internal/state"
@@ -130,6 +130,11 @@ func (s *server) admit(c *call, rt route) error {
 	if err := s.node.May(c.actor, c.org, role); err != nil {
 		return err
 	}
+	if c.r.Method != http.MethodGet {
+		if wait := s.changes.Take(c.user.ID); wait > 0 {
+			return tooMany{wait, "changes"}
+		}
+	}
 	if c.org == config.PlatformOrg && rt.platform {
 		return nil
 	}
@@ -160,13 +165,13 @@ func (s *server) refuse(c *call, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, state.ErrNoOrg), errors.Is(err, errNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, errFull), errors.Is(err, password.ErrBusy):
+	case errors.Is(err, errFull), errors.Is(err, password.ErrBusy), errors.Is(err, cluster.ErrStarting):
 		status = http.StatusServiceUnavailable
 	case errors.As(err, &bad):
 		status = http.StatusBadRequest
 	case errors.As(err, &wait):
 		status = http.StatusTooManyRequests
-		c.w.Header().Set("Retry-After", fmt.Sprint(int(time.Duration(wait).Seconds())+1))
+		c.w.Header().Set("Retry-After", fmt.Sprint(int(wait.wait.Seconds())+1))
 	}
 	message := err.Error()
 	if c.cfg != nil {
@@ -233,7 +238,7 @@ func (s *server) about(u state.User) any {
 
 func (s *server) me(c *call) (any, error) {
 	if c.actor == nil {
-		return map[string]any{"signIn": true, "users": s.node.HasUsers(), "node": s.node.Name(), "least": password.Least}, nil
+		return map[string]any{"signIn": true, "starting": !s.node.Ready(), "users": s.node.HasUsers(), "node": s.node.Name(), "least": password.Least}, nil
 	}
 	return s.about(c.user), nil
 }
@@ -406,11 +411,15 @@ func (s *server) setMember(c *call) (any, error) {
 	var in struct {
 		Role     state.Role
 		Disabled bool
+		Grant    bool // to somebody who is not a member yet
 	}
 	if err := c.read(&in); err != nil {
 		return nil, err
 	}
-	return nil, s.node.SetAccess(c.r.Context(), c.actor, state.Access{User: c.r.PathValue("user"), Org: c.org, Role: in.Role, Disabled: in.Disabled})
+	if in.Grant && !c.user.Platform {
+		return nil, state.ErrRole // no matter whether there is such a user
+	}
+	return nil, s.node.SetAccess(c.r.Context(), c.actor, state.Access{User: c.r.PathValue("user"), Org: c.org, Role: in.Role, Disabled: in.Disabled, Grant: in.Grant})
 }
 
 func (s *server) removeMember(c *call) (any, error) {

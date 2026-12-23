@@ -570,7 +570,7 @@ func TestInvitationsAndPasswords(t *testing.T) {
 			guesses++
 		}
 	}
-	if guesses != 19 { // one was used up above
+	if guesses != 18 { // two were used up above
 		t.Errorf("%d guesses", guesses)
 	}
 }
@@ -640,12 +640,124 @@ func TestLiveUpdates(t *testing.T) {
 	if _, more := <-events; more {
 		t.Error("the stream goes on")
 	}
-	for range maxStreams {
+	for range ownStreams {
 		if res, _ := open(ana); res.StatusCode != 200 {
 			t.Fatalf("status %d", res.StatusCode)
 		}
 	}
 	if res, _ := open(ana); res.StatusCode != 503 {
 		t.Errorf("one more than allowed: %d", res.StatusCode)
+	}
+	if res, _ := open(s.as("root")); res.StatusCode != 200 {
+		t.Errorf("one person's pages keep others out: %d", res.StatusCode)
+	}
+}
+
+func TestCrowd(t *testing.T) {
+	c := newCrowd(5, 2)
+	enter := func(key string, want bool) func() {
+		t.Helper()
+		leave, ok := c.enter(key)
+		if ok != want {
+			t.Errorf("%s: %v", key, ok)
+		}
+		return leave
+	}
+	leave := enter("a", true)
+	enter("a", true)
+	enter("a", false)
+	enter("b", true)
+	enter("b", true)
+	enter("c", true)
+	enter("d", false)
+	leave()
+	enter("d", true)
+	if c.all != 5 || c.of["a"] != 1 {
+		t.Errorf("%+v", c)
+	}
+}
+
+// One person in several organizations, as the pages and as anybody with curl.
+func TestSeveralOrganizations(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, Options{})
+	root, ana, vic := s.as("root"), s.as("ana"), s.as("vic")
+	try := func(who *browser, method, path, body string, want int) answer {
+		t.Helper()
+		a := who.send(method, "/api/organizations/"+path, body)
+		if a.status != want {
+			t.Errorf("%s %s %s: %d %s", method, path, body, a.status, a.body)
+		}
+		return a
+	}
+	orgs := func(who *browser, want string) {
+		t.Helper()
+		var me struct{ Organizations []struct{ ID, Role string } }
+		json.Unmarshal([]byte(who.send("GET", "/api/me", "").body), &me)
+		if got := fmt.Sprint(me.Organizations); got != want {
+			t.Errorf("sees %s, want %s", got, want)
+		}
+	}
+	orgs(vic, "[{acme viewer}]")
+	try(vic, "GET", "globex/overview", "", 404)
+
+	// Only platform admins, and others cannot use it to find out who exists.
+	yes, no := try(ana, "PUT", "acme/members/"+s.ids["glo"], `{"role": "viewer", "grant": true}`, 403), try(ana, "PUT", "acme/members/u999", `{"role": "viewer", "grant": true}`, 403)
+	if yes.body != no.body {
+		t.Errorf("%s differs from %s", yes.body, no.body)
+	}
+	try(ana, "PUT", "globex/members/"+s.ids["ana"], `{"role": "admin", "grant": true}`, 404)
+	try(root, "PUT", "globex/members/"+s.ids["vic"], `{"grant": true}`, 422)
+	try(root, "PUT", "_platform/members/"+s.ids["vic"], `{"role": "admin", "grant": true}`, 422)
+	try(root, "PUT", "globex/members/"+s.ids["vic"], `{"role": "admin", "grant": true}`, 204)
+
+	orgs(vic, "[{acme viewer} {globex admin}]") // without signing in again
+	try(vic, "POST", "globex/edit", `{"name": "Globex Two"}`, 204)
+	try(vic, "POST", "acme/edit", `{"name": "Mine"}`, 403)
+	try(vic, "GET", "acme/overview", "", 200)
+	if a := try(vic, "GET", "globex/audit", "", 200); !strings.Contains(a.body, "gave vic access as admin") {
+		t.Errorf("audit log: %s", a.body)
+	}
+
+	// An invitation from there also works for somebody with an account, but only once.
+	var link struct{ Token string }
+	json.Unmarshal([]byte(try(vic, "POST", "globex/invitations", `{"role": "viewer", "note": "Ana"}`, 200).body), &link)
+	join := `{"token": "` + link.Token + `", "signedIn": true}`
+	if a := s.nobody().send("POST", "/api/invitation/accept", join); a.status != 401 {
+		t.Errorf("signed out: %+v", a)
+	}
+	if a := s.as("ana").send("POST", "/api/invitation/accept", join); a.status != 200 || !strings.Contains(a.body, "Globex Two") {
+		t.Errorf("signed in: %+v", a)
+	}
+	orgs(ana, "[{acme admin} {globex viewer}]")
+
+	// A link that is still open ends with the rights of whoever made it.
+	json.Unmarshal([]byte(try(vic, "POST", "globex/invitations", `{"role": "admin", "note": "me"}`, 200).body), &link)
+	try(root, "DELETE", "globex/members/"+s.ids["vic"], "", 204)
+	orgs(vic, "[{acme viewer}]")
+	try(vic, "GET", "globex/overview", "", 404)
+	try(vic, "GET", "acme/overview", "", 200)
+	if a := vic.send("POST", "/api/invitation/accept", `{"token": "`+link.Token+`", "signedIn": true}`); a.status != 422 {
+		t.Errorf("came back with an own link: %+v", a)
+	}
+}
+
+func TestTooManyChanges(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, Options{})
+	now := time.Now()
+	s.srv.changes.Now = func() time.Time { return now }
+	ana, saved := s.as("ana"), 0
+	for ana.send("POST", "/api/organizations/acme/edit", `{"name": "Again"}`).status == 204 && saved < 100 {
+		saved++
+	}
+	if saved != 60 {
+		t.Errorf("%d changes", saved)
+	}
+	if a := ana.send("GET", "/api/organizations/acme/overview", ""); a.status != 200 {
+		t.Errorf("looking at it: %+v", a)
+	}
+	if a := s.as("glo").send("POST", "/api/organizations/globex/edit", `{"name": "Mine"}`); a.status != 204 {
+		t.Errorf("somebody else: %+v", a)
 	}
 }

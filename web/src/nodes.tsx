@@ -2,7 +2,7 @@ import type { Nodes as Data, Org } from './api.ts'
 import { inOrg } from './api.ts'
 import { date, plural, span } from './format.ts'
 import { useData } from './live.ts'
-import { Note, Page, Problem, Show } from './ui.tsx'
+import { Note, Page, Problem, Show, scrolls } from './ui.tsx'
 
 const roles: Record<string, string> = { leader: 'leader, sends the alerts', voter: 'takes part in decisions', standby: 'takes over when another is gone' }
 
@@ -17,7 +17,7 @@ export function Nodes({ org }: { org: Org }) {
               : !d.leader ? <Problem>There is no leader: more than half of the deciding nodes have to be online before anybody can send alerts or change something.</Problem>
               : d.voters - d.online > 0 ? <Problem>{plural(d.voters - d.online, 'deciding node')} offline. {d.online - 1 > d.voters / 2 ? 'Alerts still work.' : 'If one more is lost, nobody can send alerts.'}</Problem>
               : d.voters < 3 ? <Note>With fewer than three nodes, losing one stops the alerts.</Note> : null}
-            <div className="scroll">
+            <div {...scrolls('Nodes')}>
               <table>
                 <thead><tr><th scope="col">Node</th><th scope="col">State</th>{!d.single && <th scope="col">Role</th>}{!d.single && <th scope="col">Connection from here</th>}<th scope="col">Version</th><th scope="col">Joined</th></tr></thead>
                 <tbody>

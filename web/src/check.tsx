@@ -6,7 +6,7 @@ import { useData } from './live.ts'
 import { IncidentTable } from './incidents.tsx'
 import { certificateSoon, isBad, Missing, seenBy, stateText } from './overview.tsx'
 import { go, href, type Route } from './route.ts'
-import { Choose, Page, Show } from './ui.tsx'
+import { Choose, Page, Show, scrolls } from './ui.tsx'
 
 const ranges: [string, string][] = [['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days'], ['365d', '1 year']]
 const MOST = 7 // colours that everybody can tell apart
@@ -76,7 +76,7 @@ export function CheckPage({ org, id, route }: { org: Org; id: string; route: Rou
 
             <h2>Failed runs in the last 24 hours</h2>
             {d.failures.length === 0 ? <p>None.</p> : (
-              <div className="scroll">
+              <div {...scrolls('Failed runs')}>
                 <table>
                   <thead><tr><th scope="col">When</th>{d.nodes.length > 1 && <th scope="col">Node</th>}<th scope="col">Reason</th></tr></thead>
                   <tbody>{d.failures.map((f, i) => <tr key={i}><td className="when">{second(f.at)}</td>{d.nodes.length > 1 && <td>{f.node}</td>}<td>{f.failure === 'unable' && 'The node could not run it: '}{f.error}</td></tr>)}</tbody>
@@ -133,7 +133,7 @@ function NodeTable({ nodes, now, alone }: { nodes: NodeHistory[]; now: number; a
   return (
     <section>
       <h2>The latest run from each node</h2>
-      <div className="scroll">
+      <div {...scrolls('Latest runs')}>
         <table>
           <thead><tr><th scope="col">Node</th><th scope="col">Result</th>{parts.map(([p, name]) => <th scope="col" key={p} className="num">{name}</th>)}<th scope="col" className="num">Total</th><th scope="col">Certificate until</th></tr></thead>
           <tbody>

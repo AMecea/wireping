@@ -129,6 +129,9 @@ export function Confirm({ button, title, children, action, danger = true }: { bu
   )
 }
 
+/** scrolls is for around a wide table: phones scroll it sideways, and so do the arrow keys. */
+export const scrolls = (what: string) => ({ className: 'scroll', role: 'region', tabIndex: 0, 'aria-label': what })
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty">{children}</div>
 }

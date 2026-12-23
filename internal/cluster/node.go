@@ -88,7 +88,7 @@ type Node struct {
 	restart    chan struct{}
 
 	formats sync.Mutex // see commitOnce
-	tests   tests
+	tests   *tests
 
 	mu         sync.Mutex
 	conns      map[*peerConn]bool
@@ -97,6 +97,7 @@ type Node struct {
 	suspicions map[string]suspects
 	joins      map[string]int // attempts per address in this minute
 	saved      members
+	before     uint64 // last change that this node had when it was started
 	cfg        *config.Config
 	cfgIndex   uint64
 	seq        int64 // identifies this node's latest votes
@@ -177,7 +178,7 @@ func (n *Node) open() (err error) {
 	conf := raft.DefaultConfig()
 	conf.LocalID, conf.Logger = raft.ServerID(n.id.ID), logger
 	conf.HeartbeatTimeout, conf.ElectionTimeout, conf.LeaderLeaseTimeout, conf.CommitTimeout = t.Election, t.Election, t.Lease, t.Commit
-	conf.TrailingLogs, conf.SnapshotThreshold, conf.SnapshotInterval = 1000, 1000, 10*time.Minute
+	conf.TrailingLogs, conf.SnapshotThreshold, conf.SnapshotInterval = 200, 200, 10*time.Minute // a change of the configuration holds all of it
 	transport := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
 		Stream:  raftStream{listener{n.raftConns, n.stopped, nodeAddr(n.id.ID)}, n},
 		MaxPool: 2, Timeout: 10 * time.Second, Logger: logger,
@@ -192,6 +193,9 @@ func (n *Node) open() (err error) {
 		if err := raft.BootstrapCluster(conf, n.logs, n.logs, snapshots, transport, raft.Configuration{Servers: []raft.Server{self}}); err != nil {
 			return err
 		}
+	}
+	if n.before, err = n.logs.LastIndex(); err != nil {
+		return err
 	}
 	n.raft, err = raft.NewRaft(conf, n.fsm, n.logs, n.logs, snapshots, transport)
 	return err
@@ -227,6 +231,17 @@ func (n *Node) close() {
 		n.store.Close()
 	}
 	n.lock.Close()
+}
+
+// ErrStarting means that a node cannot tell yet who may do what.
+var ErrStarting = errors.New("this node was just started and does not hear from the others yet, try again in a moment")
+
+// Ready tells whether the node knows at least what it knew before it was
+// started. Until it hears from the leader, it only has an old copy, in which
+// people can still have the access that they have lost since.
+func (n *Node) Ready() bool {
+	applied := n.raft.AppliedIndex()
+	return applied > 0 && applied >= min(n.before, n.raft.LastIndex())
 }
 
 // ID returns the node's permanent ID.

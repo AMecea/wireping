@@ -3,7 +3,7 @@ import { inOrg } from './api.ts'
 import { kinds, span, time } from './format.ts'
 import { useData } from './live.ts'
 import { go, href, type Route } from './route.ts'
-import { Empty, Page, Show } from './ui.tsx'
+import { Empty, Page, Show, scrolls } from './ui.tsx'
 
 export function Incidents({ org, route }: { org: Org; route: Route }) {
   const limit = Number(route.query.get('limit')) || 50
@@ -28,7 +28,7 @@ export function Incidents({ org, route }: { org: Org; route: Route }) {
 
 export function IncidentTable({ list, now, org, named }: { list: Incident[]; now: number; org?: string | undefined; named?: boolean }) {
   return (
-    <div className="scroll">
+    <div {...scrolls('Incidents')}>
       <table>
         <thead><tr>{named && <th scope="col">{org ? 'Check' : 'Node'}</th>}<th scope="col">Problem</th><th scope="col">Since</th><th scope="col">Lasted</th><th scope="col">Told</th></tr></thead>
         <tbody>
